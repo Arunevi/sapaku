@@ -11,7 +11,7 @@ RUN printf '%s\n' \
  '  location = /update/latest.json { default_type application/json; add_header Cache-Control "no-cache, no-store, must-revalidate"; }' \
  '  location ~ ^/update/install\.(sh|ps1)$ { add_header Cache-Control "no-cache"; }' \
  '  location = /update/Sapaku.apk { types {} default_type application/vnd.android.package-archive; add_header Cache-Control "no-cache"; }' \
- '  location = /android { absolute_redirect off; return 302 /update/Sapaku.apk; }' \
+ '  location = /android { absolute_redirect off; return 302 /update/Sapaku.apk?t=$msec; }' \
  '  location /update/ { autoindex off; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
  '  location / { root /usr/share/nginx/html/update/site; try_files $uri /index.html @home; add_header Cache-Control "no-cache"; }' \
  '  location @home { default_type text/html; return 200 "<!doctype html><title>Sapaku</title><h1>Sapaku</h1><p>Server update untuk aplikasi Sapaku.</p>"; }' \
