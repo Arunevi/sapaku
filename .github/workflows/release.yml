@@ -2,11 +2,19 @@
 # Rilis otomatis: setiap kali versi di app/src-tauri/tauri.conf.json naik di branch main,
 # workflow ini membuat tag + rilis GitHub v<versi>, membangun installer, lalu mengunggahnya ke server.
 # Bisa juga dipicu manual dengan tag: git tag v0.2.0 && git push origin v0.2.0
+# atau dari tab Actions > Release > Run workflow untuk membangun ulang versi sekarang.
 name: Release
 on:
   push:
     branches: [main]
     tags: ["v*"]
+  # Jalankan manual untuk membangun ulang versi yang sekarang (mis. kalau build Mac gagal).
+  workflow_dispatch:
+    inputs:
+      hanya_mac:
+        description: Hanya bangun ulang Mac (Windows dan Android dilewati)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,7 +34,7 @@ jobs:
           TAG="v$(jq -r .version app/src-tauri/tauri.conf.json)"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           # dari main: lewati kalau rilis versi ini sudah ada (versi tidak berubah)
-          if [ "${{ github.ref_type }}" = branch ] && gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+          if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref_type }}" = branch ] && gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
             echo "Rilis $TAG sudah ada, dilewati"; echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -35,84 +43,71 @@ jobs:
               gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "Sapaku $TAG" --notes "Rilis otomatis Sapaku $TAG."
           fi
 
-  build:
+  # Windows: mesin GitHub, lalu langsung dikirim ke server tanpa menunggu Mac.
+  build-windows:
+    needs: version
+    if: needs.version.outputs.skip != 'true' && inputs.hanya_mac != true
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      runner: '"windows-latest"'
+    secrets: inherit
+
+  publish-windows:
+    needs: [version, build-windows]
+    if: >-
+      always() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+    concurrency: publish-update-${{ needs.version.outputs.tag }}
+    uses: ./.github/workflows/publish-update.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
+
+  # Mac: coba mesin Mac GitHub dulu. Mesin itu sering penuh; kalau GitHub tidak
+  # memberi mesin (job dibatalkan setelah lama antre) atau build gagal, build diulang
+  # di Mac sendiri yang terpasang sebagai runner self-hosted (label: self-hosted, macOS, ARM64).
+  build-mac:
     needs: version
     if: needs.version.outputs.skip != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: --target universal-apple-darwin
-          - platform: windows-latest
-            args: ""
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
-      - run: npm ci
-        working-directory: app
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: app
-          tagName: ${{ needs.version.outputs.tag }}
-          releaseCommitish: ${{ github.sha }}
-          releaseName: Sapaku ${{ needs.version.outputs.tag }}
-          releaseBody: Lihat catatan rilis di bawah.
-          releaseDraft: false
-          includeUpdaterJson: true
-          args: ${{ matrix.args }}
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      runner: '"macos-latest"'
+      mac: true
+    secrets: inherit
 
-  publish-update:
-    needs: [version, build]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Ambil file rilis
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir dist
-          gh release download "${{ needs.version.outputs.tag }}" -D dist
-          ls -la dist
-      - name: Siapkan latest.json untuk server sendiri
-        run: python3 scripts/rewrite_latest.py dist/latest.json "https://sapaku.temuhati.site/update/${{ needs.version.outputs.tag }}" > dist/latest.server.json
-      - name: Unggah ke server
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-        run: |
-          # dewabiz-2 memakai SSH di port 22046; isi secret DEPLOY_PORT (kosong = 22)
-          P="${DEPLOY_PORT:-22}"
-          install -m 600 /dev/null ~/deploy_key
-          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
-          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
-          V="${{ needs.version.outputs.tag }}"
-          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
-          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
-          # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
-          scp -P "$P" -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
-          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"
+  build-mac-sendiri:
+    needs: [version, build-mac]
+    # hanya untuk rilis dari repo ini (push ke main, tag, atau dijalankan manual), tidak pernah untuk PR
+    if: >-
+      always() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
+      needs.build-mac.result != 'success' && needs.build-mac.result != 'skipped' &&
+      github.repository == 'Arunevi/sapaku' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      runner: '["self-hosted","macOS","ARM64"]'
+      mac: true
+    secrets: inherit
+
+  publish-mac:
+    needs: [version, build-mac, build-mac-sendiri]
+    if: >-
+      always() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
+      (needs.build-mac.result == 'success' || needs.build-mac-sendiri.result == 'success')
+    concurrency: publish-update-${{ needs.version.outputs.tag }}
+    uses: ./.github/workflows/publish-update.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
 
   # APK Android: dibangun oleh android.yml, lalu ditaruh di rilis GitHub dan di server
   # sebagai /update/<versi>/Sapaku-<versi>-android.apk dan /update/Sapaku.apk (selalu terbaru,
   # tautan pendek https://sapaku.temuhati.site/android).
   android:
     needs: version
-    if: needs.version.outputs.skip != 'true'
+    if: needs.version.outputs.skip != 'true' && inputs.hanya_mac != true
     uses: ./.github/workflows/android.yml
     secrets: inherit
 

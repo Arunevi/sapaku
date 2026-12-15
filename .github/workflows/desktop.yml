@@ -1,0 +1,48 @@
+# Membangun installer desktop (Windows atau Mac) untuk satu rilis, dipanggil dari release.yml.
+# Installer dan latest.json diunggah ke rilis GitHub oleh tauri-action.
+name: Desktop
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      runner:
+        description: label mesin dalam bentuk JSON, mis. '"windows-latest"' atau '["self-hosted","macOS","ARM64"]'
+        type: string
+        required: true
+      mac:
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.mac && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+        working-directory: app
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          tagName: ${{ inputs.tag }}
+          releaseCommitish: ${{ github.sha }}
+          releaseName: Sapaku ${{ inputs.tag }}
+          releaseBody: Lihat catatan rilis di bawah.
+          releaseDraft: false
+          includeUpdaterJson: true
+          args: ${{ inputs.mac && '--target universal-apple-darwin' || '' }}
