@@ -497,12 +497,19 @@ function renderUpdate() {
   const b = $('#updBtn');
   if (b) b.onclick = u.state === 'ready' ? relaunch : downloadUpdate;
 }
+let lastCheck = 0, shownFor = '';
 async function checkUpdate(manual) {
   if (MOBILE || !T.updater) return;
+  lastCheck = Date.now();
   try {
     const up = await T.updater.check();
-    if (up) { S.upd = { state: 'avail', version: up.version, notes: (up.body || '').split('\n')[0].slice(0, 60), obj: up }; renderUpdate(); }
-    else if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
+    if (up) {
+      if (S.upd.state === 'down' || S.upd.state === 'ready') return;
+      S.upd = { state: 'avail', version: up.version, current: up.currentVersion, notes: (up.body || '').trim(), obj: up };
+      renderUpdate();
+      // muncul langsung di depan, sekali per versi per sesi (atau setiap kali diperiksa manual)
+      if (manual || shownFor !== up.version) showUpdateModal();
+    } else if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
   } catch (e) {
     if (!manual) return;
     const msg = String(e).toLowerCase();
@@ -517,6 +524,30 @@ async function checkUpdate(manual) {
     }
   }
 }
+function showUpdateModal() {
+  const u = S.upd;
+  shownFor = u.version;
+  $('#updTitle').textContent = `${APP_NAME} ${u.version} sudah siap`;
+  $('#updVer').textContent = u.current ? `Anda memakai versi ${u.current}. Chat dan file Anda tetap aman.` : 'Chat dan file Anda tetap aman.';
+  $('#updNotes').textContent = u.notes && !/^lihat catatan rilis/i.test(u.notes) ? u.notes : '';
+  $('#updBar').hidden = true;
+  $('#updNow').disabled = false; $('#updLater').disabled = false;
+  $('#updNow').textContent = 'Update sekarang';
+  $('#updModal').hidden = false;
+  $('#updNow').focus();
+}
+function hideUpdateModal() { $('#updModal').hidden = true; }
+$('#updLater').onclick = hideUpdateModal;
+$('#updModal').onclick = (e) => { if (e.target.id === 'updModal' && S.upd.state === 'avail') hideUpdateModal(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#updModal').hidden && S.upd.state === 'avail') hideUpdateModal(); });
+$('#updNow').onclick = async () => {
+  $('#updNow').disabled = true; $('#updLater').disabled = true;
+  $('#updNow').textContent = 'Mengunduh…';
+  $('#updBar').hidden = false;
+  await downloadUpdate();
+  if (S.upd.state === 'ready') relaunch();
+  else { hideUpdateModal(); }
+};
 async function downloadUpdate() {
   const u = S.upd;
   let total = 0, got = 0;
@@ -524,7 +555,7 @@ async function downloadUpdate() {
   try {
     await u.obj.download((ev) => {
       if (ev.event === 'Started') total = ev.data.contentLength || 0;
-      if (ev.event === 'Progress') { got += ev.data.chunkLength; S.upd.pct = total ? got / total * 100 : 50; renderUpdate(); }
+      if (ev.event === 'Progress') { got += ev.data.chunkLength; S.upd.pct = total ? got / total * 100 : 50; renderUpdate(); const bi = $('#updBar i'); if (bi) bi.style.width = S.upd.pct + '%'; const nb = $('#updNow'); if (nb && nb.disabled) nb.textContent = `Mengunduh… ${Math.floor(S.upd.pct)}%`; }
     });
     S.upd.state = 'ready'; renderUpdate();
   } catch (e) { S.upd.state = 'avail'; renderUpdate(); err(e); }
@@ -532,7 +563,7 @@ async function downloadUpdate() {
 async function relaunch() {
   $('#restartTitle').textContent = `Memasang ${APP_NAME} ${S.upd.version}…`;
   $('#restart').hidden = false;
-  try { await S.upd.obj.install(); await T.process.relaunch(); } catch (e) { $('#restart').hidden = true; err(e); }
+  try { await S.upd.obj.install(); await T.process.relaunch(); } catch (e) { $('#restart').hidden = true; hideUpdateModal(); S.upd.state = 'avail'; renderUpdate(); err(e); }
 }
 
 // ---------- core events ----------
@@ -639,6 +670,8 @@ document.addEventListener('mousedown', (e) => {
     (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
     await openChat(PUBLIC, !MOBILE);
   } catch (e) { err(e); }
-  checkUpdate(false);
-  setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
+  // periksa update saat aplikasi dibuka, tiap 3 jam, dan saat jendela kembali aktif (paling sering tiap 30 menit)
+  setTimeout(() => checkUpdate(false), 1500);
+  setInterval(() => checkUpdate(false), 3 * 3600 * 1000);
+  window.addEventListener('focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) checkUpdate(false); });
 })();

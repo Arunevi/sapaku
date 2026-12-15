@@ -39,9 +39,10 @@ Tes: `cargo test -p chat_core`
 
 ## Android
 
-APK dibuat otomatis oleh workflow **Android** (`.github/workflows/android.yml`) setiap push ke `main`,
-setiap PR, atau manual lewat tab Actions > Android > Run workflow. Unduh `Sapaku-Android` di bagian
-Artifacts, kirim file `.apk` ke HP, lalu pasang (izinkan "Instal aplikasi tidak dikenal").
+Unduh APK terbaru di HP: **https://sapaku.temuhati.site/android** (atau dari rilis GitHub), lalu
+pasang (izinkan "Instal aplikasi tidak dikenal"). Setiap rilis (versi naik di `main`) membangun APK lewat
+`android.yml`, menaruhnya di rilis GitHub, dan mengunggahnya ke server sebagai `/update/Sapaku.apk`.
+Untuk uji, setiap push/PR juga menghasilkan artifact `Sapaku-Android` di tab Actions.
 
 - Proyek Android ada di `app/src-tauri/gen/android` (dibuat `tauri android init`, lalu disesuaikan):
   izin jaringan, *multicast lock* agar penemuan otomatis jalan di Wi-Fi, dan `SapakuPlugin.kt`
@@ -81,7 +82,7 @@ Persiapan sekali saja:
 Setiap rilis:
 
 1. Naikkan `version` di `app/src-tauri/tauri.conf.json` (misalnya `0.2.0`).
-2. `git tag v0.2.0 && git push origin v0.2.0`
+2. Commit dan push ke main. Tag `v0.2.0` dan rilisnya dibuat otomatis (Anda tidak perlu membuat tag).
 3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke server Coolify (`sapaku.temuhati.site/update/v0.2.0/`) dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
 
 Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekeeper) menampilkan peringatan saat instalasi pertama. Di macOS, klik kanan aplikasi > Open. Update berikutnya tetap berjalan.
@@ -89,3 +90,12 @@ Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekee
 ## Lisensi font
 
 Plus Jakarta Sans, SIL Open Font License 1.1 (`app/ui/fonts/OFL.txt`).
+
+## Pasang tanpa peringatan keamanan (gratis)
+
+Installer belum ditandatangani sertifikat berbayar (Apple Developer / code signing Windows), jadi file yang diunduh lewat browser memunculkan peringatan. Pasang lewat perintah ini supaya tidak muncul:
+
+- **macOS** (Terminal): `curl -fsSL https://sapaku.temuhati.site/update/install.sh | sh`
+- **Windows** (PowerShell): `irm https://sapaku.temuhati.site/update/install.ps1 | iex`
+
+Keduanya selalu memasang versi terbaru dari server update. Setelah terpasang, update berikutnya lewat tombol di aplikasi.

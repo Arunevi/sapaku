@@ -1,6 +1,7 @@
 # Membuat APK Android (arm64 + armv7, satu file untuk semua HP) setiap push ke main,
 # setiap PR yang menyentuh aplikasi, atau manual lewat tab Actions > Android > Run workflow.
-# Unduh hasilnya di bagian Artifacts (Sapaku-Android).
+# Unduh hasilnya di bagian Artifacts (Sapaku-Android). Saat rilis, release.yml memakai workflow
+# ini lalu menaruh APK di rilis GitHub dan di https://sapaku.temuhati.site/android
 #
 # Tanda tangan APK: isi secret ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD dan
 # ANDROID_KEY_ALIAS. Tanpa secret itu APK tetap dibuat, tetapi ditandatangani kunci sementara,
@@ -9,10 +10,10 @@ name: Android
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
     paths: ["app/**", "crates/**", "Cargo.*", ".github/workflows/android.yml"]
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   apk:
