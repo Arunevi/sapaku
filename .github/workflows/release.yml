@@ -30,6 +30,9 @@ jobs:
             echo "Rilis $TAG sudah ada, dilewati"; echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            # buat tag + rilis sekali di sini, supaya build Windows dan Mac tidak berebut membuatnya
+            gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+              gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "Sapaku $TAG" --notes "Rilis otomatis Sapaku $TAG."
           fi
 
   build:
