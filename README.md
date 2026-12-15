@@ -7,6 +7,7 @@ Aplikasi desktop untuk chat dan kirim file di jaringan lokal (LAN), tanpa server
 - Kirim file dengan tombol atau seret-dan-lepas, ada terima/tolak, progress, dan cek SHA-256.
 - Semua lalu lintas terenkripsi dengan Noise XX (X25519 + ChaCha20-Poly1305), port TCP `47701`.
 - Riwayat chat tersimpan lokal (SQLite). Mode terang/gelap.
+- **Sapaku Web** untuk iPhone (dan HP lain tanpa aplikasi): menu **Sambungkan HP** menampilkan kode QR. HP membuka Sapaku di Safari lewat komputer ini (HTTP + WebSocket di port `47710`), bisa dipasang ke Layar Utama, dan muncul ke orang lain sebagai orang tersendiri.
 - Update sekali klik dari `https://sapaku.temuhati.site/update/latest.json`.
 
 ## Struktur
@@ -16,6 +17,7 @@ Aplikasi desktop untuk chat dan kirim file di jaringan lokal (LAN), tanpa server
 | `crates/core` | Inti jaringan (`chat_core`): discovery, protokol, enkripsi, transfer file, riwayat. Tanpa UI, ada tes. |
 | `app/src-tauri` | Aplikasi Tauri: menghubungkan inti ke tampilan lewat command dan event. |
 | `app/ui` | Tampilan (HTML/CSS/JS biasa, tanpa build step). |
+| `crates/web` | Sapaku Web (`sapaku_web`): server web untuk HP, satu node chat per HP, tampilan HP di `assets/`. Ada tes. |
 | `.github/workflows` | CI (tes) dan Release (installer + unggah update). |
 
 ## Menjalankan saat pengembangan
@@ -35,7 +37,18 @@ SAPAKU_DATA_DIR=/tmp/sapaku-a cargo run -p lanchat-app
 SAPAKU_DATA_DIR=/tmp/sapaku-b cargo run -p lanchat-app
 ```
 
-Tes: `cargo test -p chat_core`
+Tes: `cargo test -p chat_core -p sapaku_web`
+
+Coba tampilan HP tanpa aplikasi desktop (dengan dua teman pura-pura yang membalas):
+
+```bash
+cargo run -p sapaku_web --example demo
+# lalu buka alamat yang tercetak, misalnya di Chrome mode perangkat iPhone
+```
+
+### Cara kerja Sapaku Web
+
+Browser tidak bisa memakai UDP atau TCP mentah, jadi HP tidak bisa ikut jaringan Sapaku sendiri. Aplikasi desktop menjalankan satu node `chat_core` untuk setiap HP (identitas, riwayat, dan file disimpan di `<data>/web/guests/<id>/`). Halaman di HP mengendalikan node itu lewat WebSocket, mengunggah file yang mau dikirim lewat `POST /api/upload/<peer>`, dan mengunduh file yang diterima lewat `GET /api/file/<id>`. Kode QR berisi kode sekali pakai; setelah masuk, HP memegang cookie rahasia. Server hanya menerima alamat jaringan lokal. HP yang menutup halaman terlihat "Pergi" setelah 1 menit dan offline setelah 10 menit.
 
 ## Android
 
@@ -59,7 +72,7 @@ Untuk uji, setiap push/PR juga menghasilkan artifact `Sapaku-Android` di tab Act
 
 ## Firewall
 
-Izinkan Sapaku saat Windows/macOS bertanya pertama kali. Yang dipakai: UDP 47700 (penemuan) dan TCP 47701 (chat dan file). Jika port 47701 terpakai, Sapaku otomatis memakai port lain.
+Izinkan Sapaku saat Windows/macOS bertanya pertama kali. Yang dipakai: UDP 47700 (penemuan), TCP 47701 (chat dan file), dan TCP 47710 (Sapaku Web untuk HP). Jika port 47701 terpakai, Sapaku otomatis memakai port lain.
 
 ## Merilis versi baru (update otomatis)
 

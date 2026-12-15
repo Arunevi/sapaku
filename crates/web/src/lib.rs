@@ -1,0 +1,815 @@
+//! Sapaku Web: lets a phone without the app (an iPhone) use Sapaku through a browser.
+//!
+//! The desktop app runs a small HTTP + WebSocket server on the LAN. A phone opens it by
+//! scanning a QR code that carries a one-time join code. Each phone gets its own chat
+//! [`Node`] running inside the desktop app, with its own identity, so everyone else on the
+//! LAN sees the phone's user as a separate person. The browser drives that node over a
+//! WebSocket, uploads files to send over HTTP and downloads files it received over HTTP.
+
+use anyhow::{Context, Result, bail};
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chat_core::{Node, NodeOptions, Status, TransferState};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+pub const DEFAULT_PORT: u16 = 47710;
+const COOKIE: &str = "sapaku_guest";
+/// A phone with no open page is shown as away after this long...
+const AWAY_AFTER: Duration = Duration::from_secs(60);
+/// ...and goes offline (its node stops) after this long.
+const OFFLINE_AFTER: Duration = Duration::from_secs(10 * 60);
+
+pub struct WebOptions {
+    /// Holds web.json, guests.json and one folder per phone.
+    pub data_dir: PathBuf,
+    pub port: u16,
+    /// Name of this computer's user, shown on the phone ("connected through …").
+    pub host_name: String,
+    /// UDP discovery for the phones' nodes (off in tests).
+    pub discovery: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct GuestRec {
+    id: Uuid,
+    name: String,
+    /// SHA-256 of the cookie secret, hex.
+    secret_hash: String,
+    created: i64,
+}
+
+struct Live {
+    node: Node,
+    events: broadcast::Sender<String>,
+    clients: AtomicUsize,
+    /// When the last page closed (None while a page is open).
+    idle_since: Mutex<Option<Instant>>,
+    away: Mutex<bool>,
+}
+
+struct Server {
+    port: u16,
+    task: tokio::task::AbortHandle,
+}
+
+struct Inner {
+    opts: WebOptions,
+    code: Mutex<String>,
+    guests: Mutex<HashMap<Uuid, GuestRec>>,
+    live: tokio::sync::Mutex<HashMap<Uuid, Arc<Live>>>,
+    server: Mutex<Option<Server>>,
+    host_name: Mutex<String>,
+}
+
+/// Cheap to clone handle to the web host.
+#[derive(Clone)]
+pub struct WebHost {
+    inner: Arc<Inner>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestView {
+    pub id: Uuid,
+    pub name: String,
+    /// A page is open on the phone right now.
+    pub connected: bool,
+    /// The phone's chat node is running (connected, or closed less than 10 minutes ago).
+    pub running: bool,
+    pub created: i64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WebStatus {
+    pub enabled: bool,
+    pub port: Option<u16>,
+    /// One join link per LAN address, most likely first.
+    pub urls: Vec<String>,
+    /// QR code (SVG) for the first link.
+    pub qr_svg: Option<String>,
+    pub guests: Vec<GuestView>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Settings {
+    enabled: bool,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut out = String::new();
+    while out.len() < bytes * 2 {
+        out.push_str(&Uuid::new_v4().simple().to_string());
+    }
+    out.truncate(bytes * 2);
+    out
+}
+
+/// Short code people could also type: no 0/O/1/I.
+fn new_code() -> String {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    Uuid::new_v4().as_bytes()[..8].iter().map(|b| ABC[(*b as usize) % ABC.len()] as char).collect()
+}
+
+fn sha_hex(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+fn eq_ct(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Only devices on the local network may use the web app.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_local(IpAddr::V4(v4));
+            }
+            v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// LAN addresses, home/office Wi-Fi ranges first.
+fn ranked_ips() -> Vec<Ipv4Addr> {
+    let mut ips: Vec<Ipv4Addr> = chat_core::node::local_ipv4s().iter().filter_map(|s| s.parse().ok()).filter(|ip: &Ipv4Addr| ip.is_private()).collect();
+    ips.sort_by_key(|ip| match ip.octets() {
+        [192, 168, ..] => 0,
+        [10, ..] => 1,
+        _ => 2,
+    });
+    ips
+}
+
+impl WebHost {
+    /// Load saved guests and, if enabled in settings (the default), start serving.
+    pub async fn start(opts: WebOptions) -> Result<WebHost> {
+        std::fs::create_dir_all(&opts.data_dir)?;
+        let guests: Vec<GuestRec> = std::fs::read(opts.data_dir.join("guests.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let enabled = std::fs::read(opts.data_dir.join("web.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+            .is_none_or(|s| s.enabled);
+        let host = WebHost {
+            inner: Arc::new(Inner {
+                code: Mutex::new(new_code()),
+                guests: Mutex::new(guests.into_iter().map(|g| (g.id, g)).collect()),
+                live: tokio::sync::Mutex::new(HashMap::new()),
+                server: Mutex::new(None),
+                host_name: Mutex::new(opts.host_name.clone()),
+                opts,
+            }),
+        };
+        if enabled {
+            host.serve().await?;
+        }
+        let h = host.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                h.reap().await;
+            }
+        });
+        Ok(host)
+    }
+
+    async fn serve(&self) -> Result<()> {
+        if lock(&self.inner.server).is_some() {
+            return Ok(());
+        }
+        let port = self.inner.opts.port;
+        let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(l) => l,
+            Err(e) if port != 0 => {
+                tracing::warn!("web port {port}: {e}; using a free port");
+                tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let port = listener.local_addr()?.port();
+        let app = self.router();
+        let task = tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
+                tracing::warn!("web server: {e}");
+            }
+        });
+        *lock(&self.inner.server) = Some(Server { port, task: task.abort_handle() });
+        Ok(())
+    }
+
+    /// Turn the web app on or off (remembered across restarts). Off also takes every phone offline.
+    pub async fn set_enabled(&self, enabled: bool) -> Result<()> {
+        std::fs::write(self.inner.opts.data_dir.join("web.json"), serde_json::to_vec(&Settings { enabled })?)?;
+        if enabled {
+            self.serve().await
+        } else {
+            if let Some(s) = lock(&self.inner.server).take() {
+                s.task.abort();
+            }
+            let all: Vec<Arc<Live>> = self.inner.live.lock().await.drain().map(|(_, l)| l).collect();
+            for l in all {
+                l.node.stop().await;
+            }
+            Ok(())
+        }
+    }
+
+    /// The computer user's name changed (shown on phones as "connected through …").
+    pub fn set_host_name(&self, name: &str) {
+        *lock(&self.inner.host_name) = name.to_string();
+    }
+
+    fn host_name(&self) -> String {
+        lock(&self.inner.host_name).clone()
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        lock(&self.inner.server).as_ref().map(|s| s.port)
+    }
+
+    /// Issue a new join code; links shown before stop working.
+    pub fn rotate_code(&self) {
+        *lock(&self.inner.code) = new_code();
+    }
+
+    pub fn code(&self) -> String {
+        lock(&self.inner.code).clone()
+    }
+
+    pub async fn status(&self) -> WebStatus {
+        let port = self.port();
+        let code = self.code();
+        let urls: Vec<String> = match port {
+            Some(p) => ranked_ips().iter().map(|ip| format!("http://{ip}:{p}/?k={code}")).collect(),
+            None => vec![],
+        };
+        let qr_svg = urls.first().and_then(|u| qr_svg(u).ok());
+        let live = self.inner.live.lock().await;
+        let mut guests: Vec<GuestView> = lock(&self.inner.guests)
+            .values()
+            .map(|g| {
+                let l = live.get(&g.id);
+                GuestView {
+                    id: g.id,
+                    name: g.name.clone(),
+                    connected: l.is_some_and(|l| l.clients.load(Ordering::Relaxed) > 0),
+                    running: l.is_some(),
+                    created: g.created,
+                }
+            })
+            .collect();
+        guests.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.running.cmp(&a.running)).then(b.created.cmp(&a.created)));
+        WebStatus { enabled: port.is_some(), port, urls, qr_svg, guests, error: None }
+    }
+
+    /// Disconnect a phone and forget it: its link stops working, its data is deleted.
+    pub async fn remove_guest(&self, id: Uuid) -> Result<()> {
+        if let Some(l) = self.inner.live.lock().await.remove(&id) {
+            l.node.stop().await;
+        }
+        lock(&self.inner.guests).remove(&id);
+        self.save_guests()?;
+        let dir = self.guest_dir(id);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).with_context(|| format!("hapus {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// (phone node id, its TCP port) for every running phone. For tests and the demo.
+    #[doc(hidden)]
+    pub async fn guest_ports(&self) -> Vec<(Uuid, u16)> {
+        self.inner.live.lock().await.values().map(|l| (l.node.profile().id, l.node.tcp_port())).collect()
+    }
+
+    /// Stop every phone's node (call before the app exits).
+    pub async fn shutdown(&self) {
+        let all: Vec<Arc<Live>> = self.inner.live.lock().await.drain().map(|(_, l)| l).collect();
+        for l in all {
+            l.node.stop().await;
+        }
+    }
+
+    fn guest_dir(&self, id: Uuid) -> PathBuf {
+        self.inner.opts.data_dir.join("guests").join(id.to_string())
+    }
+
+    fn files_dir(&self, id: Uuid) -> PathBuf {
+        self.guest_dir(id).join("files")
+    }
+
+    fn save_guests(&self) -> Result<()> {
+        let list: Vec<GuestRec> = lock(&self.inner.guests).values().cloned().collect();
+        let path = self.inner.opts.data_dir.join("guests.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&list)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn join(&self, code: &str, name: &str) -> Result<(GuestRec, String)> {
+        let name: String = name.trim().chars().take(48).collect();
+        if name.is_empty() {
+            bail!("Nama tidak boleh kosong");
+        }
+        {
+            let mut cur = lock(&self.inner.code);
+            if !eq_ct(cur.as_bytes(), code.trim().to_uppercase().as_bytes()) {
+                bail!("Kode QR sudah kedaluwarsa. Pindai ulang kode di komputer.");
+            }
+            // One-time: the next phone needs the next code.
+            *cur = new_code();
+        }
+        let secret = random_hex(32);
+        let rec = GuestRec { id: Uuid::new_v4(), name, secret_hash: sha_hex(&secret), created: now_ms() };
+        lock(&self.inner.guests).insert(rec.id, rec.clone());
+        self.save_guests()?;
+        Ok((rec.clone(), format!("{}.{}", rec.id, secret)))
+    }
+
+    fn auth(&self, headers: &HeaderMap) -> Option<GuestRec> {
+        let cookies = headers.get_all(header::COOKIE);
+        for c in cookies.iter().filter_map(|v| v.to_str().ok()) {
+            for part in c.split(';') {
+                let Some((k, v)) = part.trim().split_once('=') else { continue };
+                if k != COOKIE {
+                    continue;
+                }
+                let Some((id, secret)) = v.split_once('.') else { continue };
+                let Ok(id) = id.parse::<Uuid>() else { continue };
+                if let Some(g) = lock(&self.inner.guests).get(&id)
+                    && eq_ct(g.secret_hash.as_bytes(), sha_hex(secret).as_bytes())
+                {
+                    return Some(g.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// The phone's running node, started if needed.
+    async fn live(&self, g: &GuestRec) -> Result<Arc<Live>> {
+        let mut map = self.inner.live.lock().await;
+        if let Some(l) = map.get(&g.id) {
+            return Ok(l.clone());
+        }
+        let dir = self.guest_dir(g.id);
+        let mut o = NodeOptions::new(dir.join("data"), self.files_dir(g.id), g.name.clone());
+        o.tcp_port = 0;
+        o.discovery = self.inner.opts.discovery;
+        let (node, mut rx) = Node::start(o).await?;
+        if node.profile().name != g.name || node.profile().status != Status::Online {
+            node.set_profile(g.name.clone(), Status::Online).await?;
+        }
+        let (tx, _) = broadcast::channel(512);
+        let live = Arc::new(Live { node, events: tx.clone(), clients: AtomicUsize::new(0), idle_since: Mutex::new(Some(Instant::now())), away: Mutex::new(false) });
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if let Ok(s) = serde_json::to_string(&serde_json::json!({ "ev": "core", "data": ev })) {
+                    let _ = tx.send(s);
+                }
+            }
+        });
+        map.insert(g.id, live.clone());
+        Ok(live)
+    }
+
+    /// Mark idle phones away, and stop the nodes of phones gone for a long time.
+    async fn reap(&self) {
+        let mut stop = vec![];
+        let mut away = vec![];
+        {
+            let mut map = self.inner.live.lock().await;
+            map.retain(|id, l| {
+                let idle = *lock(&l.idle_since);
+                match idle {
+                    Some(t) if t.elapsed() > OFFLINE_AFTER => {
+                        stop.push(l.clone());
+                        false
+                    }
+                    Some(t) if t.elapsed() > AWAY_AFTER && !*lock(&l.away) => {
+                        *lock(&l.away) = true;
+                        away.push((*id, l.clone()));
+                        true
+                    }
+                    _ => true,
+                }
+            });
+        }
+        for l in stop {
+            l.node.stop().await;
+        }
+        for (id, l) in away {
+            let name = lock(&self.inner.guests).get(&id).map(|g| g.name.clone()).unwrap_or_else(|| l.node.profile().name);
+            let _ = l.node.set_profile(name, Status::Away).await;
+        }
+    }
+
+    fn router(&self) -> Router {
+        Router::new()
+            .route("/", get(page_index))
+            .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", APP_JS) }))
+            .route("/style.css", get(|| async { asset("text/css; charset=utf-8", STYLE_CSS) }))
+            .route("/manifest.webmanifest", get(|| async { asset("application/manifest+json", MANIFEST) }))
+            .route("/icon-180.png", get(|| async { asset("image/png", ICON_180) }))
+            .route("/icon-512.png", get(|| async { asset("image/png", ICON_512) }))
+            .route("/font.woff2", get(|| async { asset("font/woff2", FONT) }))
+            .route("/api/me", get(api_me))
+            .route("/api/join", post(api_join))
+            .route("/api/logout", post(api_logout))
+            .route("/api/upload/{peer}", post(api_upload).layer(DefaultBodyLimit::disable()))
+            .route("/api/file/{id}", get(api_file))
+            .route("/ws", get(api_ws))
+            .layer(middleware::from_fn(only_lan))
+            .with_state(self.clone())
+    }
+}
+
+pub fn qr_svg(text: &str) -> Result<String> {
+    use qrcode::render::svg;
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).map_err(|e| anyhow::anyhow!("QR: {e:?}"))?;
+    Ok(code.render::<svg::Color>().quiet_zone(false).min_dimensions(200, 200).dark_color(svg::Color("#0F172A")).light_color(svg::Color("#FFFFFF")).build())
+}
+
+// ---------- assets ----------
+
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const APP_JS: &[u8] = include_bytes!("../assets/app.js");
+const STYLE_CSS: &[u8] = include_bytes!("../assets/style.css");
+const MANIFEST: &[u8] = include_bytes!("../assets/manifest.webmanifest");
+const ICON_180: &[u8] = include_bytes!("../assets/icon-180.png");
+const ICON_512: &[u8] = include_bytes!("../assets/icon-512.png");
+const FONT: &[u8] = include_bytes!("../../../app/ui/fonts/PlusJakartaSans.woff2");
+
+fn asset(ct: &'static str, body: &'static [u8]) -> Response {
+    ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
+async fn page_index(State(h): State<WebHost>) -> Response {
+    let html = INDEX_HTML.replace("{{HOST}}", &html_escape(&h.host_name()));
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], html).into_response()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+// ---------- API ----------
+
+async fn only_lan(ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    if !is_local(addr.ip()) {
+        return (StatusCode::FORBIDDEN, "Sapaku Web hanya untuk jaringan lokal").into_response();
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    res
+}
+
+fn fail(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeView {
+    id: Uuid,
+    name: String,
+    host: String,
+}
+
+async fn api_me(State(h): State<WebHost>, headers: HeaderMap) -> Response {
+    match h.auth(&headers) {
+        Some(g) => Json(MeView { id: g.id, name: g.name, host: h.host_name() }).into_response(),
+        None => fail(StatusCode::UNAUTHORIZED, "belum masuk"),
+    }
+}
+
+#[derive(Deserialize)]
+struct JoinReq {
+    code: String,
+    name: String,
+}
+
+async fn api_join(State(h): State<WebHost>, Json(req): Json<JoinReq>) -> Response {
+    match h.join(&req.code, &req.name) {
+        Ok((g, cookie)) => {
+            let set = format!("{COOKIE}={cookie}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict");
+            let mut res = Json(MeView { id: g.id, name: g.name, host: h.host_name() }).into_response();
+            if let Ok(v) = HeaderValue::from_str(&set) {
+                res.headers_mut().insert(header::SET_COOKIE, v);
+            }
+            res
+        }
+        Err(e) => fail(StatusCode::FORBIDDEN, format!("{e:#}")),
+    }
+}
+
+async fn api_logout(State(h): State<WebHost>, headers: HeaderMap) -> Response {
+    if let Some(g) = h.auth(&headers) {
+        let _ = h.remove_guest(g.id).await;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("sapaku_guest=; Path=/; Max-Age=0"));
+    res
+}
+
+#[derive(Deserialize)]
+struct UploadQ {
+    name: String,
+}
+
+/// Body is the raw file. Saved under the phone's folder, then offered to `peer`.
+async fn api_upload(State(h): State<WebHost>, headers: HeaderMap, UrlPath(peer): UrlPath<Uuid>, Query(q): Query<UploadQ>, body: Body) -> Response {
+    let Some(g) = h.auth(&headers) else { return fail(StatusCode::UNAUTHORIZED, "belum masuk") };
+    let live = match h.live(&g).await {
+        Ok(l) => l,
+        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let dir = h.guest_dir(g.id).join("outbox").join(Uuid::new_v4().simple().to_string());
+    let name = Path::new(&q.name).file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty() && *n != "..").unwrap_or("file").to_string();
+    let path = dir.join(&name);
+    let res: Result<()> = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        let mut f = tokio::fs::File::create(&path).await?;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            f.write_all(&chunk.context("unggahan terputus")?).await?;
+        }
+        f.flush().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = res {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return fail(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    match live.node.offer_file(peer, path).await {
+        Ok(t) => Json(t).into_response(),
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            fail(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+        }
+    }
+}
+
+fn content_type(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQ {
+    dl: Option<u8>,
+}
+
+/// A file this phone received (or sent), streamed back to the browser.
+async fn api_file(State(h): State<WebHost>, headers: HeaderMap, UrlPath(id): UrlPath<Uuid>, Query(q): Query<FileQ>) -> Response {
+    let Some(g) = h.auth(&headers) else { return fail(StatusCode::UNAUTHORIZED, "belum masuk") };
+    let Some(live) = h.inner.live.lock().await.get(&g.id).cloned() else { return fail(StatusCode::NOT_FOUND, "tidak ada") };
+    let Some(t) = live.node.transfers().into_iter().find(|t| t.id == id) else { return fail(StatusCode::NOT_FOUND, "tidak ada") };
+    if t.state != TransferState::Done && t.direction == chat_core::Direction::In {
+        return fail(StatusCode::NOT_FOUND, "file belum selesai");
+    }
+    let Some(path) = t.path.map(PathBuf::from) else { return fail(StatusCode::NOT_FOUND, "tidak ada") };
+    // Only files inside this phone's own folder.
+    let root = h.guest_dir(g.id);
+    let ok = match (std::fs::canonicalize(&path), std::fs::canonicalize(&root)) {
+        (Ok(p), Ok(r)) => p.starts_with(r),
+        _ => false,
+    };
+    if !ok {
+        return fail(StatusCode::NOT_FOUND, "tidak ada");
+    }
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return fail(StatusCode::NOT_FOUND, "file sudah dihapus"),
+    };
+    let len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_ ()".contains(c) { c } else { '_' }).collect();
+    let enc: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let disp = format!("{}; filename=\"{ascii}\"; filename*=UTF-8''{enc}", if q.dl == Some(1) { "attachment" } else { "inline" });
+    let mut res = Body::from_stream(tokio_util::io::ReaderStream::new(file)).into_response();
+    let hs = res.headers_mut();
+    hs.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&name)));
+    hs.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Ok(v) = HeaderValue::from_str(&disp) {
+        hs.insert(header::CONTENT_DISPOSITION, v);
+    }
+    hs.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    res
+}
+
+async fn api_ws(State(h): State<WebHost>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    // Same-origin pages only (a page on another site can't drive the phone's chat).
+    if let (Some(origin), Some(host)) = (headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()), headers.get(header::HOST).and_then(|v| v.to_str().ok())) {
+        let o = origin.trim_start_matches("http://").trim_start_matches("https://");
+        if o != host {
+            return fail(StatusCode::FORBIDDEN, "origin");
+        }
+    }
+    let Some(g) = h.auth(&headers) else { return fail(StatusCode::UNAUTHORIZED, "belum masuk") };
+    let live = match h.live(&g).await {
+        Ok(l) => l,
+        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    ws.on_upgrade(move |socket| client(h, g, live, socket))
+}
+
+#[derive(Deserialize)]
+struct Req {
+    #[serde(default)]
+    re: Option<u64>,
+    op: String,
+    #[serde(default)]
+    peer: Option<Uuid>,
+    #[serde(default)]
+    id: Option<Uuid>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    typing: Option<bool>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn client(h: WebHost, g: GuestRec, live: Arc<Live>, socket: WebSocket) {
+    live.clients.fetch_add(1, Ordering::Relaxed);
+    *lock(&live.idle_since) = None;
+    if std::mem::replace(&mut *lock(&live.away), false) {
+        let _ = live.node.set_profile(g.name.clone(), Status::Online).await;
+    }
+    let mut events = live.events.subscribe();
+    let (mut tx, mut rx) = socket.split();
+    let init = serde_json::json!({
+        "ev": "init",
+        "me": live.node.profile(),
+        "host": h.host_name(),
+        "peers": live.node.peers(),
+        "transfers": live.node.transfers(),
+    });
+    let mut ok = tx.send(Message::Text(init.to_string().into())).await.is_ok();
+    let mut ping = tokio::time::interval(Duration::from_secs(25));
+    let mut check = tokio::time::interval(Duration::from_secs(3));
+    while ok {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Ok(s) => ok = tx.send(Message::Text(s.into())).await.is_ok(),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Too far behind: let the page reload its state.
+                    let resync = serde_json::json!({ "ev": "init", "me": live.node.profile(), "host": h.host_name(), "peers": live.node.peers(), "transfers": live.node.transfers() });
+                    ok = tx.send(Message::Text(resync.to_string().into())).await.is_ok();
+                }
+                Err(_) => ok = false,
+            },
+            msg = rx.next() => match msg {
+                Some(Ok(Message::Text(t))) => {
+                    let reply = handle(&h, &g, &live, &t).await;
+                    if let Some(r) = reply {
+                        ok = tx.send(Message::Text(r.to_string().into())).await.is_ok();
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => ok = false,
+                _ => {}
+            },
+            _ = ping.tick() => ok = tx.send(Message::Ping(Vec::new().into())).await.is_ok(),
+            _ = check.tick() => {
+                // Removed on the computer (or the web app was switched off): tell the page and close.
+                let gone = !lock(&h.inner.guests).contains_key(&g.id) || h.port().is_none();
+                if gone {
+                    let _ = tx.send(Message::Text(r#"{"ev":"removed"}"#.into())).await;
+                    let _ = tx.send(Message::Close(None)).await;
+                    ok = false;
+                }
+            }
+        }
+    }
+    if live.clients.fetch_sub(1, Ordering::Relaxed) == 1 {
+        *lock(&live.idle_since) = Some(Instant::now());
+    }
+}
+
+async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<serde_json::Value> {
+    let req: Req = match serde_json::from_str(text) {
+        Ok(r) => r,
+        Err(e) => return Some(serde_json::json!({ "ok": false, "error": e.to_string() })),
+    };
+    let n = &live.node;
+    let res: Result<serde_json::Value> = async {
+        Ok(match req.op.as_str() {
+            "ping" => serde_json::Value::Null,
+            "history" => serde_json::to_value(n.history(req.peer, req.limit.unwrap_or(200).min(1000))?)?,
+            "send" => {
+                let text = req.text.unwrap_or_default();
+                if text.trim().is_empty() {
+                    bail!("pesan kosong");
+                }
+                match req.peer {
+                    Some(p) => serde_json::to_value(n.send_direct(p, text).await?)?,
+                    None => serde_json::to_value(n.send_public(text).await?.0)?,
+                }
+            }
+            "typing" => {
+                n.send_typing(req.peer, req.typing.unwrap_or(false)).await;
+                serde_json::Value::Null
+            }
+            "accept" => {
+                n.accept_file(req.id.context("id")?, None).await?;
+                serde_json::Value::Null
+            }
+            "reject" => {
+                n.reject_file(req.id.context("id")?).await?;
+                serde_json::Value::Null
+            }
+            "cancel" => {
+                n.cancel_transfer(req.id.context("id")?).await?;
+                serde_json::Value::Null
+            }
+            "profile" => {
+                let name = req.name.unwrap_or_default();
+                let p = n.set_profile(name, Status::Online).await?;
+                if let Some(rec) = lock(&h.inner.guests).get_mut(&g.id) {
+                    rec.name = p.name.clone();
+                }
+                h.save_guests()?;
+                serde_json::to_value(p)?
+            }
+            other => bail!("perintah tidak dikenal: {other}"),
+        })
+    }
+    .await;
+    let re = req.re?;
+    Some(match res {
+        Ok(data) => serde_json::json!({ "re": re, "ok": true, "data": data }),
+        Err(e) => serde_json::json!({ "re": re, "ok": false, "error": format!("{e:#}") }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_addresses() {
+        assert!(is_local("192.168.1.5".parse().unwrap()));
+        assert!(is_local("10.0.0.2".parse().unwrap()));
+        assert!(is_local("127.0.0.1".parse().unwrap()));
+        assert!(is_local("::ffff:192.168.1.5".parse().unwrap()));
+        assert!(is_local("fe80::1".parse().unwrap()));
+        assert!(!is_local("8.8.8.8".parse().unwrap()));
+        assert!(!is_local("2001:4860::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn codes_and_qr() {
+        let c = new_code();
+        assert_eq!(c.len(), 8);
+        assert!(c.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit()));
+        assert!(qr_svg("http://192.168.1.20:47710/?k=ABCDEFGH").unwrap().starts_with("<?xml"));
+    }
+}

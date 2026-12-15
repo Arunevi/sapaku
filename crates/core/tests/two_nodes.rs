@@ -141,3 +141,23 @@ async fn discovery_finds_each_other() {
     }
     let _ = a;
 }
+
+#[tokio::test]
+async fn stop_frees_port_and_restart_keeps_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let aid = a.profile().id;
+    a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    let port = a.tcp_port();
+    a.stop().await;
+    drop(a);
+    // b sees a go offline once the connection closes
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && !p.online).then_some(())).await;
+    // the port is free again and the identity survives a restart
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::net::TcpListener::bind(("0.0.0.0", port)).expect("port still held after stop");
+    let (a2, _) = node(tmp.path(), "andi").await;
+    assert_eq!(a2.profile().id, aid);
+}

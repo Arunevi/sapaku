@@ -13,5 +13,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tes inti jaringan
         run: cargo test -p chat_core
+      - name: Tes Sapaku Web (HP lewat browser)
+        run: cargo test -p sapaku_web
       - name: Cek sintaks UI
-        run: node --check app/ui/app.js
+        run: node --check app/ui/app.js && node --check crates/web/assets/app.js

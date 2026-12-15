@@ -5,6 +5,7 @@
   nsExec::Exec 'netsh advfirewall firewall add rule name="Sapaku" dir=in action=allow program="$INSTDIR\${MAINBINARYNAME}.exe" enable=yes profile=any'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Sapaku" dir=in action=allow protocol=UDP localport=47700 enable=yes profile=any'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Sapaku" dir=in action=allow protocol=TCP localport=47701 enable=yes profile=any'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="Sapaku" dir=in action=allow protocol=TCP localport=47710 enable=yes profile=any'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

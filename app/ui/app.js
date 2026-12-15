@@ -422,6 +422,9 @@ function setView(v) {
   $('#chatView').hidden = v !== 'chat';
   $('#transfersView').hidden = v !== 'transfers';
   $('#settingsView').hidden = v !== 'settings';
+  $('#phoneView').hidden = v !== 'phone';
+  clearInterval(S.phoneTimer);
+  if (v === 'phone') { renderPhone(); S.phoneTimer = setInterval(() => renderPhone(true), 2000); }
   if (v === 'transfers') renderTransfers();
   if (v === 'settings') renderSettings();
   renderContacts();
@@ -473,6 +476,52 @@ function renderSettings() {
   if (!MOBILE) $('#fUpd').onclick = () => checkUpdate(true);
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
+}
+
+// ---------- sambungkan HP (Sapaku Web) ----------
+async function renderPhone(poll) {
+  let st;
+  try { st = await invoke('web_status'); } catch (e) {
+    $('#phoneView').innerHTML = `<h2 data-drag>Sambungkan HP</h2><p class="lead">${esc(e)}</p>`;
+    return;
+  }
+  // Polling: redraw only when something changed, so nothing flickers.
+  const sig = JSON.stringify(st) + (S.phoneUrl || '');
+  if (poll && sig === S.phoneSig) return;
+  S.phoneSig = sig;
+  if (!st.urls.includes(S.phoneUrl)) S.phoneUrl = st.urls[0] || '';
+  const url = S.phoneUrl;
+  let qr = st.qrSvg;
+  if (url && url !== st.urls[0]) { try { qr = await invoke('qr_svg', { text: url }); } catch { qr = null; } }
+  const shown = url.replace(/\?k=.*/, '');
+  const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div><button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
+  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
+  $('#phoneView').innerHTML = `<div class="phone-wrap">
+    <div class="phone-left">
+      <div class="eyebrow">SAMBUNGKAN HP</div>
+      <h2 data-drag>Pakai Sapaku di iPhone, tanpa instal</h2>
+      <p class="lead">Arahkan kamera iPhone ke kode QR. Sapaku terbuka di Safari dan langsung bisa chat dan kirim file lewat komputer ini. Di HP lain tanpa aplikasi juga bisa.</p>
+      <div class="psteps">${steps}</div>
+      <label class="toggle"><input type="checkbox" id="webOn"${st.enabled ? ' checked' : ''}><span class="tg"></span><span><b>Sapaku Web aktif</b><span class="cs" style="display:block">Matikan kalau tidak mau ada HP yang tersambung lewat komputer ini.</span></span></label>
+      <div class="sec-label" style="padding-left:0">TERSAMBUNG LEWAT KOMPUTER INI</div>
+      ${guests || '<div class="cs">Belum ada HP yang tersambung.</div>'}
+    </div>
+    <div class="phone-right">
+      ${st.enabled && url ? `<div class="qr">${qr || ''}<span class="scan"></span></div>
+      <div class="cs">Kode berganti setelah dipakai satu HP</div>
+      <div class="url mono selectable">${esc(shown)}</div>
+      ${st.urls.length > 1 ? `<select id="webUrl" aria-label="Alamat jaringan">${st.urls.map((u) => `<option value="${esc(u)}"${u === url ? ' selected' : ''}>${esc(u.replace(/^http:\/\//, '').replace(/[:/?].*/, ''))}</option>`).join('')}</select>` : ''}
+      <button class="pb sec" id="webCode">Buat kode baru</button>` : `<div class="qr off">${st.enabled ? 'Komputer ini belum tersambung ke jaringan' : 'Sapaku Web sedang mati'}</div>`}
+    </div>
+  </div>`;
+  const on = $('#webOn');
+  on.onchange = async () => { try { await invoke('web_set_enabled', { enabled: on.checked }); renderPhone(); } catch (e) { err(e); } };
+  if ($('#webCode')) $('#webCode').onclick = async () => { await invoke('web_new_code'); renderPhone(); toast('Kode baru', 'Kode QR lama tidak bisa dipakai lagi'); };
+  if ($('#webUrl')) $('#webUrl').onchange = (e) => { S.phoneUrl = e.target.value; renderPhone(); };
+  $('#phoneView').querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
+    if (!confirm(`Putuskan ${b.dataset.name}? HP itu harus memindai kode QR lagi untuk masuk, dan riwayat chat-nya di komputer ini dihapus.`)) return;
+    try { await invoke('web_remove_guest', { id: b.dataset.rm }); renderPhone(); } catch (e) { err(e); }
+  }));
 }
 
 // ---------- me ----------

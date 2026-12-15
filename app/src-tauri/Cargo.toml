@@ -1,6 +1,6 @@
 [package]
 name = "lanchat-app"
-version = "0.1.4"
+version = "0.1.5"
 description = "Chat dan kirim file di jaringan lokal"
 edition = "2024"
 
@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 chat_core = { path = "../../crates/core" }
+sapaku_web = { path = "../../crates/web" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
