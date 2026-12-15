@@ -426,7 +426,19 @@ async function checkUpdate(manual) {
     const up = await T.updater.check();
     if (up) { S.upd = { state: 'avail', version: up.version, notes: (up.body || '').split('\n')[0].slice(0, 60), obj: up }; renderUpdate(); }
     else if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
-  } catch (e) { if (manual) toast('Tidak bisa memeriksa update', String(e), 'warn'); }
+  } catch (e) {
+    if (!manual) return;
+    const msg = String(e).toLowerCase();
+    if (msg.includes('pubkey') || msg.includes('public key') || msg.includes('signature') || msg.includes('base64')) {
+      toast('Update otomatis belum aktif', 'Versi ini belum punya kunci update. Pasang versi berikutnya secara manual sekali, setelah itu update cukup sekali klik.', 'info');
+    } else if (msg.includes('404') || msg.includes('valid release json') || msg.includes('not found')) {
+      toast('Belum ada versi baru', `Server update belum berisi rilis. Anda sudah memakai versi terbaru ${APP_NAME}.`, 'info');
+    } else if (msg.includes('network') || msg.includes('dns') || msg.includes('connect') || msg.includes('timed out') || msg.includes('error sending request')) {
+      toast('Tidak bisa menghubungi server update', 'Periksa koneksi internet, lalu coba lagi.', 'warn');
+    } else {
+      toast('Tidak bisa memeriksa update', String(e), 'warn');
+    }
+  }
 }
 async function downloadUpdate() {
   const u = S.upd;
