@@ -64,13 +64,16 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
+          # dewabiz-2 memakai SSH di port 22046; isi secret DEPLOY_PORT (kosong = 22)
+          P="${DEPLOY_PORT:-22}"
           install -m 600 /dev/null ~/deploy_key
           printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
-          SSH="ssh -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
           V="${{ github.ref_name }}"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
-          scp -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
+          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
           # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
-          scp -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
+          scp -P "$P" -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"
