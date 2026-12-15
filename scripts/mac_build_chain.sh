@@ -52,7 +52,8 @@ n=0
 for a in "${ATTEMPTS[@]}"; do
   n=$((n + 1))
   IFS='|' read -r NAME RUNNER LIMIT <<<"$a"
-  MARK="#${GITHUB_RUN_ID:-0}-$n"
+  # Pakai nomor percobaan run juga, supaya "Re-run" tidak tertukar dengan run lama.
+  MARK="#${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}-$n"
   echo "::group::Percobaan $n: $NAME (batas tunggu ${LIMIT} detik)"
   START=$(date +%s)
   if ! api -X POST "repos/$REPO/actions/workflows/mac-build.yml/dispatches" \
