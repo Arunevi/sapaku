@@ -69,8 +69,8 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
           SSH="ssh -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
           V="${{ github.ref_name }}"
-          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/update/$V'"
-          scp -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/update/$V/"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
+          scp -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
           # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
-          scp -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/update/latest.json.tmp"
-          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/update/latest.json.tmp' '$DEPLOY_PATH/update/latest.json'"
+          scp -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"

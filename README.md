@@ -47,18 +47,23 @@ Persiapan sekali saja:
 
 1. Buat kunci tanda tangan update di komputer Anda: `cd app && npx tauri signer generate -w ~/.tauri/sapaku.key`. Simpan file kunci pribadi dan kata sandinya baik-baik: tanpa kunci ini update tidak bisa dibuat lagi.
 2. Salin isi kunci publik (`~/.tauri/sapaku.key.pub`) ke `app/src-tauri/tauri.conf.json` di `plugins.updater.pubkey`, menggantikan `GANTI_DENGAN_PUBLIC_KEY_UPDATER`.
-3. Di GitHub repo > Settings > Secrets and variables > Actions, tambahkan:
+3. Siapkan server update di Coolify (server `dewabiz-2`):
+   - New Resource > Application > dari repo GitHub ini, Build Pack **Dockerfile**, Base Directory `/update-server`, port `80`.
+   - Domain: `https://sapaku.temuhati.site`.
+   - Persistent Storage: tipe *Directory/Bind Mount*, source di host `/data/sapaku-update`, destination `/usr/share/nginx/html/update`.
+   - Deploy. Cek `https://sapaku.temuhati.site/healthz` menjawab `ok`.
+4. Di GitHub repo > Settings > Secrets and variables > Actions, tambahkan:
    - `TAURI_SIGNING_PRIVATE_KEY`: isi file `~/.tauri/sapaku.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: kata sandinya
-   - `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`: akses SSH ke server temuhati.site
-   - `DEPLOY_PATH`: folder web untuk `sapaku.temuhati.site` (misalnya `/var/www/sapaku`)
-4. Arahkan subdomain `sapaku.temuhati.site` ke server dan sajikan folder `DEPLOY_PATH` lewat HTTPS.
+   - `DEPLOY_HOST`: `31.56.43.3`
+   - `DEPLOY_USER` dan `DEPLOY_SSH_KEY`: user SSH di server itu dan kunci pribadi SSH-nya (sebaiknya user khusus yang hanya boleh menulis ke `/data/sapaku-update`)
+   - `DEPLOY_PATH`: `/data/sapaku-update`
 
 Setiap rilis:
 
 1. Naikkan `version` di `app/src-tauri/tauri.conf.json` (misalnya `0.2.0`).
 2. `git tag v0.2.0 && git push origin v0.2.0`
-3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke `sapaku.temuhati.site/update/v0.2.0/` dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
+3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke server Coolify (`sapaku.temuhati.site/update/v0.2.0/`) dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
 
 Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekeeper) menampilkan peringatan saat instalasi pertama. Di macOS, klik kanan aplikasi > Open. Update berikutnya tetap berjalan.
 
