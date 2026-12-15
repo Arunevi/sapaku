@@ -458,6 +458,7 @@ function renderSettings() {
       <div class="field grow"><label for="fName">Nama tampilan</label><input id="fName" maxlength="48" value="${esc(me.name)}"></div>
       <div class="field" style="width:150px"><label for="fStatus">Status</label><select id="fStatus">${Object.entries(STATUS_ID).map(([k, v]) => `<option value="${k}"${k === me.status ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
       <button class="pb pri" id="fSave">Simpan</button></div>
+    <div class="cs" style="margin-top:-6px">Ketuk foto untuk ${me.photo ? 'mengganti' : 'menambah'} foto profil.${me.photo ? ' <button class="linkbtn" id="fPhotoDel" type="button">Hapus foto</button>' : ''}</div>
     <div class="field"><span class="flabel">Folder unduhan</span><div class="row"><input id="fDir" readonly value="${esc(S.downloadDir)}" style="flex:1">${MOBILE ? '' : '<button class="pb sec" id="fDirBtn">Ubah…</button>'}</div></div>
     <div class="field"><label for="fTheme">Tema</label><select id="fTheme"><option value="system">Ikuti sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select></div>
     <div class="field"><label for="fIp">Tambah perangkat lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
@@ -465,9 +466,11 @@ function renderSettings() {
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Perbarui dengan memasang APK versi terbaru' : 'Update otomatis dari sapaku.temuhati.site'}</span></div>${MOBILE ? '' : '<button class="pb sec" id="fUpd">Periksa update</button>'}</div>
   </div>`;
-  $('#fPhoto').onclick = () => choosePhoto(async (jpeg) => {
-    try { S.me = await invoke('set_photo', { jpeg }); renderMe(); renderContacts(); renderSettings(); toast('Tersimpan', 'Foto profil diperbarui'); } catch (e) { err(e); }
-  }, !!S.me.photo);
+  const savePhoto = async (jpeg) => {
+    try { S.me = await invoke('set_photo', { jpeg }); renderMe(); renderContacts(); renderSettings(); toast('Tersimpan', jpeg ? 'Foto profil diperbarui' : 'Foto profil dihapus'); } catch (e) { err(e); }
+  };
+  $('#fPhoto').onclick = () => choosePhoto((pic) => savePhoto(pic.jpeg));
+  if ($('#fPhotoDel')) $('#fPhotoDel').onclick = () => savePhoto(null);
   $('#fTheme').value = S.theme;
   $('#fTheme').onchange = (e) => { S.theme = e.target.value; localStorage.setItem('theme', S.theme); applyTheme(); };
   $('#fSave').onclick = async () => {
@@ -547,24 +550,23 @@ $('#statusMenu').onclick = async (e) => {
 
 // ---------- profile photo ----------
 // Any picture becomes a small square JPEG (fits one network frame), cropped to the middle.
+// Data URLs, not blob: URLs, because the app's content policy only allows data: images.
+const readDataUrl = (blob) => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => bad(r.error); r.readAsDataURL(blob); });
 async function shrinkPhoto(file) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('File ini bukan gambar yang bisa dibuka')); i.src = url; });
-    const side = Math.min(img.naturalWidth, img.naturalHeight);
-    for (const [px, q] of [[320, 0.85], [256, 0.8], [192, 0.75], [160, 0.65]]) {
+  const url = await readDataUrl(file);
+  const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('File ini bukan gambar yang bisa dibuka')); i.src = url; });
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  for (const [px, q] of [[320, 0.85], [256, 0.8], [192, 0.75], [160, 0.65]]) {
       const c = document.createElement('canvas');
       c.width = c.height = px;
       c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, px, px);
       const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
-      if (blob && blob.size <= 46 * 1024) return [...new Uint8Array(await blob.arrayBuffer())];
+      if (blob && blob.size <= 46 * 1024) return { jpeg: [...new Uint8Array(await blob.arrayBuffer())], url: await readDataUrl(blob) };
     }
     throw new Error('Foto terlalu besar');
-  } finally { URL.revokeObjectURL(url); }
 }
-// Opens the picker; done(jpegBytes) or done(null) when "Hapus foto" is chosen.
-function choosePhoto(done, canRemove) {
-  if (canRemove && !confirm('Ganti foto profil? Pilih Batal untuk menghapus foto.')) { done(null); return; }
+// Opens the picker; done({ jpeg, url }) with the shrunk picture.
+function choosePhoto(done) {
   const inp = document.createElement('input');
   inp.type = 'file';
   inp.accept = 'image/*';
@@ -579,10 +581,10 @@ function choosePhoto(done, canRemove) {
 // ---------- first run: ask for a name (and offer a photo) ----------
 function showWelcome() {
   const box = $('#welcome');
-  const W = { photo: null }; // jpeg bytes picked here, saved together with the name
+  const W = { photo: null }; // { jpeg, url } picked here, saved together with the name
   const name = $('#wName'), go = $('#wGo'), av = $('#wAv'), hint = $('#wPhotoHint');
   const draw = () => {
-    av.style.background = W.photo ? `${colorOf(S.me.id)} center/cover no-repeat url(${W.url})` : colorOf(S.me.id);
+    av.style.background = W.photo ? `${colorOf(S.me.id)} center/cover no-repeat url(${W.photo.url})` : colorOf(S.me.id);
     av.textContent = W.photo ? '' : initials(name.value.trim() || '?');
     hint.textContent = W.photo ? 'Foto siap. Ketuk lagi untuk mengganti.' : 'Tambah foto supaya rekan mudah mengenali Anda. Boleh dilewati.';
     go.disabled = !name.value.trim();
@@ -590,17 +592,13 @@ function showWelcome() {
   name.value = '';
   name.oninput = draw;
   name.onkeydown = (e) => { if (e.key === 'Enter' && !go.disabled) go.click(); };
-  $('#wPhoto').onclick = () => choosePhoto((jpeg) => {
-    W.photo = jpeg;
-    W.url = jpeg ? URL.createObjectURL(new Blob([new Uint8Array(jpeg)], { type: 'image/jpeg' })) : '';
-    draw();
-  }, !!W.photo);
+  $('#wPhoto').onclick = () => choosePhoto((pic) => { W.photo = pic; draw(); });
   go.onclick = async () => {
     go.disabled = true;
     try {
       S.me = await invoke('set_profile', { name: name.value, status: S.me.status });
       if (W.photo) {
-        try { S.me = await invoke('set_photo', { jpeg: W.photo }); } catch (e) { err(e); }
+        try { S.me = await invoke('set_photo', { jpeg: W.photo.jpeg }); } catch (e) { err(e); }
       }
       renderMe();
       renderContacts();

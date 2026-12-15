@@ -54,7 +54,12 @@ const isImg = (n) => /\.(jpe?g|png|gif|webp|heic)$/i.test(n);
 const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.peer);
 const peerName = (id) => (S.me && id === S.me.id ? 'Kamu' : S.peers.get(id)?.name || 'Tidak dikenal');
 const peerSt = (p) => (p && p.online ? p.status : 'offline');
-const avatar = (id, name, st, sm) => `<span class="av${sm ? ' sm' : ''}" style="background:linear-gradient(135deg,${colorOf(id)},${colorOf(id)}cc)">${esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
+const photoOf = (id) => (S.me && id === S.me.id ? S.me.photo : S.peers.get(id)?.photo) || '';
+const avatar = (id, name, st, sm) => {
+  const ph = photoOf(id);
+  const bg = ph ? `${colorOf(id)} center/cover no-repeat url(${ph})` : `linear-gradient(135deg,${colorOf(id)},${colorOf(id)}cc)`;
+  return `<span class="av${sm ? ' sm' : ''}" style="background:${bg}">${ph ? '' : esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
+};
 const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
 const standalone = () => navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 

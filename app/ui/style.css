@@ -238,3 +238,4 @@ body.mobile.m-open .pane{display:flex;position:fixed;inset:0;z-index:15;animatio
 .welcome .field{margin-top:6px}
 .welcome .field input{width:100%}
 .welcome #wGo{min-width:120px}
+.linkbtn{border:0;background:none;padding:0;color:#DC2626;font:inherit;font-weight:700;cursor:pointer}
