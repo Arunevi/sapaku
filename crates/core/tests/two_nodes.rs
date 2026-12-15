@@ -161,3 +161,35 @@ async fn stop_frees_port_and_restart_keeps_identity() {
     let (a2, _) = node(tmp.path(), "andi").await;
     assert_eq!(a2.profile().id, aid);
 }
+
+#[tokio::test]
+async fn first_run_name_and_photo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    // A fresh install starts with the device name and asks for a real one.
+    assert!(a.profile().needs_name);
+    assert!(a.profile().photo.is_none());
+
+    // A photo set before connecting arrives right after the connection opens.
+    let jpeg = [&[0xFFu8, 0xD8, 0xFF, 0xE0][..], &[7u8; 500][..]].concat();
+    let me = a.set_photo(Some(jpeg.clone())).await.unwrap();
+    assert!(me.photo.as_deref().unwrap().starts_with("data:image/jpeg;base64,/9j/4"));
+    assert!(a.set_photo(Some(vec![1, 2, 3])).await.is_err(), "only JPEG");
+    assert!(a.set_photo(Some(vec![0xFF; MAX_PHOTO_BYTES + 1])).await.is_err(), "size limit");
+    let aid = a.profile().id;
+    a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.photo == me.photo).then_some(())).await;
+
+    // Removing it reaches the contact too.
+    a.set_photo(None).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.photo.is_none()).then_some(())).await;
+
+    // Choosing a name ends the first-run question, also after a restart.
+    a.set_profile("Andi Wijaya".into(), Status::Online).await.unwrap();
+    assert!(!a.profile().needs_name);
+    a.stop().await;
+    let (a2, _) = node(tmp.path(), "andi").await;
+    assert!(!a2.profile().needs_name);
+    assert_eq!(a2.profile().name, "Andi Wijaya");
+}

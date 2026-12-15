@@ -19,6 +19,7 @@ const ICON = {
   warn: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
+  cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
 };
 const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
@@ -60,7 +61,11 @@ const size = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + 
 const extOf = (name) => { const e = (name.split('.').pop() || '').toUpperCase(); return e && e !== name.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
 const peerName = (id) => S.peers.get(id)?.name || 'Tidak dikenal';
 const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.peer);
-const avatar = (id, name, st, sm) => `<span class="av${sm ? ' sm' : ''}" style="background:${colorOf(id)}">${esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
+const photoOf = (id) => (S.me && id === S.me.id ? S.me.photo : S.peers.get(id)?.photo) || '';
+const avatar = (id, name, st, sm) => {
+  const ph = photoOf(id);
+  return `<span class="av${sm ? ' sm' : ''}${ph ? ' ph' : ''}" style="background:${colorOf(id)}${ph ? ` center/cover no-repeat url(${ph})` : ''}">${ph ? '' : esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
+};
 const peerSt = (p) => (p.online ? p.status : 'offline');
 const err = (e) => toast('Gagal', String(e), 'bad');
 
@@ -449,7 +454,7 @@ function renderSettings() {
   const me = S.me;
   $('#settingsView').innerHTML = `<h2 data-drag>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
   <div class="form">
-    <div class="row prof" style="gap:14px;align-items:flex-end">${avatar(me.id, me.name)}
+    <div class="row prof" style="gap:14px;align-items:flex-end"><button class="avbtn" id="fPhoto" type="button" title="${me.photo ? 'Ganti foto' : 'Tambah foto'}" aria-label="${me.photo ? 'Ganti foto' : 'Tambah foto'}">${avatar(me.id, me.name)}<span class="avcam">${ICON.cam}</span></button>
       <div class="field grow"><label for="fName">Nama tampilan</label><input id="fName" maxlength="48" value="${esc(me.name)}"></div>
       <div class="field" style="width:150px"><label for="fStatus">Status</label><select id="fStatus">${Object.entries(STATUS_ID).map(([k, v]) => `<option value="${k}"${k === me.status ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
       <button class="pb pri" id="fSave">Simpan</button></div>
@@ -460,6 +465,9 @@ function renderSettings() {
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Perbarui dengan memasang APK versi terbaru' : 'Update otomatis dari sapaku.temuhati.site'}</span></div>${MOBILE ? '' : '<button class="pb sec" id="fUpd">Periksa update</button>'}</div>
   </div>`;
+  $('#fPhoto').onclick = () => choosePhoto(async (jpeg) => {
+    try { S.me = await invoke('set_photo', { jpeg }); renderMe(); renderContacts(); renderSettings(); toast('Tersimpan', 'Foto profil diperbarui'); } catch (e) { err(e); }
+  }, !!S.me.photo);
   $('#fTheme').value = S.theme;
   $('#fTheme').onchange = (e) => { S.theme = e.target.value; localStorage.setItem('theme', S.theme); applyTheme(); };
   $('#fSave').onclick = async () => {
@@ -536,6 +544,74 @@ $('#statusMenu').onclick = async (e) => {
   if (!b) return;
   try { S.me = await invoke('set_profile', { name: S.me.name, status: b.dataset.status }); renderMe(); } catch (x) { err(x); }
 };
+
+// ---------- profile photo ----------
+// Any picture becomes a small square JPEG (fits one network frame), cropped to the middle.
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('File ini bukan gambar yang bisa dibuka')); i.src = url; });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    for (const [px, q] of [[320, 0.85], [256, 0.8], [192, 0.75], [160, 0.65]]) {
+      const c = document.createElement('canvas');
+      c.width = c.height = px;
+      c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, px, px);
+      const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', q));
+      if (blob && blob.size <= 46 * 1024) return [...new Uint8Array(await blob.arrayBuffer())];
+    }
+    throw new Error('Foto terlalu besar');
+  } finally { URL.revokeObjectURL(url); }
+}
+// Opens the picker; done(jpegBytes) or done(null) when "Hapus foto" is chosen.
+function choosePhoto(done, canRemove) {
+  if (canRemove && !confirm('Ganti foto profil? Pilih Batal untuk menghapus foto.')) { done(null); return; }
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'image/*';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    try { done(await shrinkPhoto(f)); } catch (e) { err(e.message || e); }
+  };
+  inp.click();
+}
+
+// ---------- first run: ask for a name (and offer a photo) ----------
+function showWelcome() {
+  const box = $('#welcome');
+  const W = { photo: null }; // jpeg bytes picked here, saved together with the name
+  const name = $('#wName'), go = $('#wGo'), av = $('#wAv'), hint = $('#wPhotoHint');
+  const draw = () => {
+    av.style.background = W.photo ? `${colorOf(S.me.id)} center/cover no-repeat url(${W.url})` : colorOf(S.me.id);
+    av.textContent = W.photo ? '' : initials(name.value.trim() || '?');
+    hint.textContent = W.photo ? 'Foto siap. Ketuk lagi untuk mengganti.' : 'Tambah foto supaya rekan mudah mengenali Anda. Boleh dilewati.';
+    go.disabled = !name.value.trim();
+  };
+  name.value = '';
+  name.oninput = draw;
+  name.onkeydown = (e) => { if (e.key === 'Enter' && !go.disabled) go.click(); };
+  $('#wPhoto').onclick = () => choosePhoto((jpeg) => {
+    W.photo = jpeg;
+    W.url = jpeg ? URL.createObjectURL(new Blob([new Uint8Array(jpeg)], { type: 'image/jpeg' })) : '';
+    draw();
+  }, !!W.photo);
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      S.me = await invoke('set_profile', { name: name.value, status: S.me.status });
+      if (W.photo) {
+        try { S.me = await invoke('set_photo', { jpeg: W.photo }); } catch (e) { err(e); }
+      }
+      renderMe();
+      renderContacts();
+      box.hidden = true;
+      toast(`Halo, ${S.me.name}`, 'Rekan di jaringan yang sama sekarang bisa melihat Anda.');
+    } catch (e) { err(e); go.disabled = false; }
+  };
+  box.hidden = false;
+  draw();
+  setTimeout(() => name.focus(), 50);
+}
 
 // ---------- updates ----------
 function renderUpdate() {
@@ -718,6 +794,7 @@ document.addEventListener('mousedown', (e) => {
     await refreshPeers();
     (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
     await openChat(PUBLIC, !MOBILE);
+    if (S.me.needsName) showWelcome();
   } catch (e) { err(e); }
   // periksa update saat aplikasi dibuka, tiap 3 jam, dan saat jendela kembali aktif (paling sering tiap 30 menit)
   setTimeout(() => checkUpdate(false), 1500);
