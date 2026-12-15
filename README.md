@@ -62,7 +62,7 @@ Persiapan sekali saja:
 Setiap rilis:
 
 1. Naikkan `version` di `app/src-tauri/tauri.conf.json` (misalnya `0.2.0`).
-2. `git tag v0.2.0 && git push origin v0.2.0`
+2. Commit dan push ke main. Tag `v0.2.0` dan rilisnya dibuat otomatis (Anda tidak perlu membuat tag).
 3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke server Coolify (`sapaku.temuhati.site/update/v0.2.0/`) dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
 
 Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekeeper) menampilkan peringatan saat instalasi pertama. Di macOS, klik kanan aplikasi > Open. Update berikutnya tetap berjalan.
