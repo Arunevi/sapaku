@@ -4,6 +4,9 @@ const T = window.__TAURI__;
 const invoke = T.core.invoke;
 const $ = (s) => document.querySelector(s);
 const PUBLIC = 'public';
+// Phones get a one-column layout: list, then chat full screen, with tabs at the bottom.
+const MOBILE = /Android|iPhone|iPad/i.test(navigator.userAgent);
+if (MOBILE) document.body.classList.add('mobile');
 const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
@@ -14,6 +17,8 @@ const ICON = {
   down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
 };
 const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
@@ -66,6 +71,7 @@ function applyTheme() {
   document.documentElement.classList.toggle('dark', dark);
   $('#themeBtn').innerHTML = dark ? ICON.sun : ICON.moon;
   $('#themeBtn').title = dark ? 'Mode terang' : 'Mode gelap';
+  if (MOBILE) invoke('set_bar_theme', { dark }).catch(() => {});
 }
 mq.addEventListener('change', applyTheme);
 $('#themeBtn').onclick = () => {
@@ -89,7 +95,7 @@ function toast(title, body, kind = 'ok') {
 }
 let notifyOk = null;
 async function notify(title, body) {
-  if (document.hasFocus()) return;
+  if (!document.hidden && document.hasFocus()) return;
   try {
     if (notifyOk === null) {
       notifyOk = await T.notification.isPermissionGranted();
@@ -128,7 +134,7 @@ function renderContacts() {
   let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
   h += `<div class="sec-label">ONLINE · ${online.length}</div>`;
   h += online.map((p) => item(p.id, avatar(p.id, p.name, peerSt(p)), p.name)).join('');
-  if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan komputer lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau <a href="#" data-goto="settings">tambahkan lewat IP</a>. Kontak yang pernah tersambung akan disambung ulang otomatis.</div>`;
+  if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan perangkat lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau <a href="#" data-goto="settings">tambahkan lewat IP</a>. Kontak yang pernah tersambung akan disambung ulang otomatis.</div>`;
   if (offline.length) {
     h += `<div class="sec-label">OFFLINE · ${offline.length}</div>`;
     h += offline.map((p) => item(p.id, avatar(p.id, p.name, 'offline'), p.name, ' off')).join('');
@@ -146,10 +152,33 @@ $('#contacts').onclick = (e) => {
 $('#q').oninput = (e) => { S.search = e.target.value; renderContacts(); };
 
 // ---------- chat ----------
-async function openChat(key) {
-  S.active = key;
-  S.unread.delete(key);
+// ---------- phone navigation ----------
+// One extra history entry while a chat or another tab is open, so Android's back button
+// returns to the conversation list instead of closing the app.
+let mPushed = false;
+function mDeeper() {
+  if (MOBILE && !mPushed) { history.pushState({ sapaku: 1 }, ''); mPushed = true; }
+}
+function mHome() {
+  if (!MOBILE) return;
+  if (mPushed) { history.back(); return; } // popstate below finishes the job
+  document.body.classList.remove('m-open');
   setView('chat');
+}
+window.addEventListener('popstate', () => {
+  if (!MOBILE) return;
+  mPushed = false;
+  document.body.classList.remove('m-open');
+  stopTyping();
+  setView('chat');
+});
+const chatVisible = (key) => key === S.active && S.view === 'chat' && (!MOBILE || document.body.classList.contains('m-open')) && !document.hidden && document.hasFocus();
+
+async function openChat(key, show = true) {
+  S.active = key;
+  if (show) S.unread.delete(key);
+  setView('chat');
+  if (MOBILE && show) { document.body.classList.add('m-open'); mDeeper(); }
   if (!S.loaded.has(key)) {
     try {
       const h = await invoke('history', { peer: key === PUBLIC ? null : key, limit: 300 });
@@ -166,20 +195,24 @@ async function openChat(key) {
   $('#msg').placeholder = key === PUBLIC ? 'Kirim ke semua orang yang online…' : `Tulis pesan untuk ${peerName(key).split(' ')[0]}…`;
   $('#attachBtn').hidden = key === PUBLIC;
   $('#composerHint').textContent = key === PUBLIC ? 'Enter untuk kirim · pesan diterima semua orang yang sedang online' : 'Enter untuk kirim · Shift+Enter baris baru · seret file ke sini';
-  $('#msg').focus();
+  if (!MOBILE) $('#msg').focus();
 }
 function renderHead() {
   const key = S.active;
   if (key === PUBLIC) {
     const n = [...S.peers.values()].filter((p) => p.online).length;
-    $('#chatHead').innerHTML = `<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
+    $('#chatHead').innerHTML = `${backBtn()}<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
+    bindBack();
     return;
   }
   const p = S.peers.get(key) || { id: key, name: 'Tidak dikenal', online: false, status: 'online' };
   const st = p.online ? STATUS_ID[p.status] : 'Offline';
-  $('#chatHead').innerHTML = `${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
+  $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
   $('#headAttach').onclick = pickFiles;
+  bindBack();
 }
+const backBtn = () => (MOBILE ? `<button class="ib back" id="backBtn" aria-label="Kembali" title="Kembali">${ICON.back}</button>` : '');
+function bindBack() { const b = $('#backBtn'); if (b) b.onclick = mHome; }
 function fileCard(t) {
   const [bg, fg] = EXT[extOf(t.name)] || ['#E2E8F0', '#334155'];
   const pct = t.size ? Math.min(100, (t.done_bytes ?? t.doneBytes) / t.size * 100) : 100;
@@ -187,10 +220,12 @@ function fileCard(t) {
   let info, right = '', below = '';
   const who = peerName(t.peer).split(' ')[0];
   switch (t.state) {
-    case 'offered': info = `${esc(who)} ingin mengirim file · ${size(t.size)}`; below = `<div class="btns"><button class="pb sec" data-act="reject" data-id="${t.id}">Tolak</button><button class="pb sec" data-act="saveas" data-id="${t.id}">Simpan sebagai…</button><button class="pb pri" data-act="accept" data-id="${t.id}">Terima</button></div>`; break;
+    case 'offered': info = `${esc(who)} ingin mengirim file · ${size(t.size)}`; below = `<div class="btns"><button class="pb sec" data-act="reject" data-id="${t.id}">Tolak</button>${MOBILE ? '' : `<button class="pb sec" data-act="saveas" data-id="${t.id}">Simpan sebagai…</button>`}<button class="pb pri" data-act="accept" data-id="${t.id}">Terima</button></div>`; break;
     case 'waiting': info = `${size(t.size)} · menunggu ${esc(who)} menerima`; below = `<div class="btns"><button class="pb danger" data-act="cancel" data-id="${t.id}">Batalkan</button></div>`; break;
     case 'active': info = `${size(done)} dari ${size(t.size)}${t.speed ? ' · ' + t.speed : ''}`; right = `<span class="pct">${Math.floor(pct)}%</span><button class="ib" data-act="cancel" data-id="${t.id}" aria-label="Batalkan" title="Batalkan">${ICON.x}</button>`; below = `<div class="bar"><i style="width:${pct}%"></i></div>`; break;
-    case 'done': info = `${size(t.size)} · ${t.direction === 'out' ? 'terkirim, hash cocok' : 'tersimpan'}`; right = `<span class="ok" role="img" aria-label="Selesai">${ICON.check}</span>`; if (t.direction === 'in' && t.path) below = `<div class="btns"><button class="pb sec" data-act="open" data-id="${t.id}">Buka</button><button class="pb sec" data-act="reveal" data-id="${t.id}">Tampilkan di folder</button></div>`; break;
+    case 'done': info = `${size(t.size)} · ${t.direction === 'out' ? 'terkirim, hash cocok' : 'tersimpan'}`; right = `<span class="ok" role="img" aria-label="Selesai">${ICON.check}</span>`; if (t.direction === 'in' && t.path) below = MOBILE
+      ? `<div class="btns"><button class="pb sec" data-act="open" data-id="${t.id}">Buka</button><button class="pb sec" data-act="share" data-id="${t.id}">${ICON.share}Bagikan</button></div>`
+      : `<div class="btns"><button class="pb sec" data-act="open" data-id="${t.id}">Buka</button><button class="pb sec" data-act="reveal" data-id="${t.id}">Tampilkan di folder</button></div>`; break;
     case 'rejected': info = `<span class="bad">Ditolak</span>`; break;
     case 'cancelled': info = `<span class="bad">Dibatalkan</span>`; break;
     default: info = `<span class="bad">Gagal${t.error ? ': ' + esc(t.error) : ''}</span>`;
@@ -254,7 +289,8 @@ async function transferAction(e) {
       }
       case 'reject': await invoke('reject_file', { id }); break;
       case 'cancel': await invoke('cancel_transfer', { id }); break;
-      case 'open': await T.opener.openPath(t.path); break;
+      case 'open': if (MOBILE) await invoke('open_file', { path: t.path, share: false }); else await T.opener.openPath(t.path); break;
+      case 'share': await invoke('open_file', { path: t.path, share: true }); break;
       case 'reveal': await T.opener.revealItemInDir(t.path); break;
     }
   } catch (x) { err(x); }
@@ -306,7 +342,8 @@ $('#msg').addEventListener('input', () => {
   typingTimer = setTimeout(stopTyping, 3000);
 });
 $('#msg').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  // On a phone Enter makes a new line (like other chat apps); the send button sends.
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !MOBILE) { e.preventDefault(); send(); }
 });
 $('#sendBtn').onclick = send;
 
@@ -319,7 +356,42 @@ async function offer(paths) {
     renderContacts();
   } catch (e) { err(e); }
 }
+// A phone's file picker hands over file contents, not paths: copy them into the app's
+// staging folder in chunks, then offer the copies.
+const CHUNK = 1536 * 1024;
+const b64 = (buf) => {
+  const u = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768));
+  return btoa(s);
+};
+async function stageFiles(files) {
+  const paths = [];
+  const total = files.reduce((a, f) => a + f.size, 0);
+  if (total > 20 * 1048576) toast('Menyiapkan file…', `${files.length} file · ${size(total)}`, 'info');
+  for (const f of files) {
+    const path = await invoke('stage_begin', { name: f.name || 'file' });
+    for (let off = 0; off < f.size; off += CHUNK) {
+      const buf = await f.slice(off, off + CHUNK).arrayBuffer();
+      await invoke('stage_append', { path, data: b64(buf) });
+    }
+    paths.push(path);
+  }
+  return paths;
+}
+function pickFilesMobile() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.multiple = true;
+  inp.onchange = async () => {
+    const files = [...(inp.files || [])];
+    if (!files.length) return;
+    try { offer(await stageFiles(files)); } catch (e) { err(e); }
+  };
+  inp.click();
+}
 async function pickFiles() {
+  if (MOBILE) { pickFilesMobile(); return; }
   try {
     const p = await T.dialog.open({ multiple: true, directory: false });
     if (p) offer(Array.isArray(p) ? p : [p]);
@@ -328,7 +400,7 @@ async function pickFiles() {
 $('#attachBtn').onclick = pickFiles;
 
 // Native drag & drop gives real file paths.
-T.webview.getCurrentWebview().onDragDropEvent((ev) => {
+if (!MOBILE) T.webview.getCurrentWebview().onDragDropEvent((ev) => {
   const t = ev.payload.type;
   const can = S.view === 'chat' && S.active !== PUBLIC;
   if (t === 'enter' || t === 'over') {
@@ -345,6 +417,7 @@ T.webview.getCurrentWebview().onDragDropEvent((ev) => {
 // ---------- views ----------
 function setView(v) {
   S.view = v;
+  if (MOBILE && v !== 'chat') mDeeper();
   document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   $('#chatView').hidden = v !== 'chat';
   $('#transfersView').hidden = v !== 'transfers';
@@ -353,7 +426,10 @@ function setView(v) {
   if (v === 'settings') renderSettings();
   renderContacts();
 }
-document.querySelectorAll('.nav').forEach((b) => (b.onclick = () => (b.dataset.view === 'chat' ? openChat(S.active) : setView(b.dataset.view))));
+document.querySelectorAll('.nav').forEach((b) => (b.onclick = () => {
+  if (MOBILE) { if (b.dataset.view === 'chat') mHome(); else setView(b.dataset.view); return; }
+  b.dataset.view === 'chat' ? openChat(S.active) : setView(b.dataset.view);
+}));
 
 function renderTransfers() {
   const list = [...S.transfers.values()].sort((a, b) => b.ts - a.ts);
@@ -361,8 +437,8 @@ function renderTransfers() {
     const dir = t.direction === 'out' ? 'Ke ' : 'Dari ';
     return `<div class="xrow" data-tid="${t.id}" style="animation-delay:0s"><div class="meta"><span class="cs">${dir}${esc(peerName(t.peer))} · ${hhmm(t.ts)}</span>${fileCard(t).replace('class="fc', 'style="width:100%;max-width:none;box-shadow:none" class="fc')}</div></div>`;
   };
-  $('#transfersView').innerHTML = `<h2 data-drag>Transfer file</h2><p class="lead">File disimpan ke <span class="mono selectable">${esc(S.downloadDir)}</span> · <a href="#" id="openDl">Buka folder</a></p>${list.length ? list.map(row).join('') : '<div class="empty" style="margin-top:80px"><h3>Belum ada transfer</h3><div>Seret file ke jendela chat untuk mengirim.</div></div>'}`;
-  $('#openDl').onclick = (e) => { e.preventDefault(); T.opener.openPath(S.downloadDir).catch(err); };
+  $('#transfersView').innerHTML = `<h2 data-drag>Transfer file</h2><p class="lead">File disimpan ke <span class="mono selectable">${esc(S.downloadDir)}</span>${MOBILE ? '' : ' · <a href="#" id="openDl">Buka folder</a>'}</p>${list.length ? list.map(row).join('') : `<div class="empty" style="margin-top:80px"><h3>Belum ada transfer</h3><div>${MOBILE ? 'Buka chat dengan seseorang lalu ketuk tombol + untuk mengirim file.' : 'Seret file ke jendela chat untuk mengirim.'}</div></div>`}`;
+  if (!MOBILE) $('#openDl').onclick = (e) => { e.preventDefault(); T.opener.openPath(S.downloadDir).catch(err); };
 }
 $('#transfersView').onclick = transferAction;
 
@@ -370,23 +446,23 @@ function renderSettings() {
   const me = S.me;
   $('#settingsView').innerHTML = `<h2 data-drag>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
   <div class="form">
-    <div class="row" style="gap:14px;align-items:flex-end">${avatar(me.id, me.name)}
+    <div class="row prof" style="gap:14px;align-items:flex-end">${avatar(me.id, me.name)}
       <div class="field grow"><label for="fName">Nama tampilan</label><input id="fName" maxlength="48" value="${esc(me.name)}"></div>
       <div class="field" style="width:150px"><label for="fStatus">Status</label><select id="fStatus">${Object.entries(STATUS_ID).map(([k, v]) => `<option value="${k}"${k === me.status ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
       <button class="pb pri" id="fSave">Simpan</button></div>
-    <div class="field"><span class="flabel">Folder unduhan</span><div class="row"><input id="fDir" readonly value="${esc(S.downloadDir)}" style="flex:1"><button class="pb sec" id="fDirBtn">Ubah…</button></div></div>
+    <div class="field"><span class="flabel">Folder unduhan</span><div class="row"><input id="fDir" readonly value="${esc(S.downloadDir)}" style="flex:1">${MOBILE ? '' : '<button class="pb sec" id="fDirBtn">Ubah…</button>'}</div></div>
     <div class="field"><label for="fTheme">Tema</label><select id="fTheme"><option value="system">Ikuti sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select></div>
-    <div class="field"><label for="fIp">Tambah komputer lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
-    <div class="box"><div class="meta"><span class="ct">Alamat IP komputer ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
+    <div class="field"><label for="fIp">Tambah perangkat lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
+    <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
-    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">Update otomatis dari sapaku.temuhati.site</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
+    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Perbarui dengan memasang APK versi terbaru' : 'Update otomatis dari sapaku.temuhati.site'}</span></div>${MOBILE ? '' : '<button class="pb sec" id="fUpd">Periksa update</button>'}</div>
   </div>`;
   $('#fTheme').value = S.theme;
   $('#fTheme').onchange = (e) => { S.theme = e.target.value; localStorage.setItem('theme', S.theme); applyTheme(); };
   $('#fSave').onclick = async () => {
     try { S.me = await invoke('set_profile', { name: $('#fName').value, status: $('#fStatus').value }); renderMe(); toast('Tersimpan', 'Profil diperbarui'); renderSettings(); } catch (e) { err(e); }
   };
-  $('#fDirBtn').onclick = async () => {
+  if (!MOBILE) $('#fDirBtn').onclick = async () => {
     const d = await T.dialog.open({ directory: true });
     if (d) { try { await invoke('set_download_dir', { dir: d }); S.downloadDir = d; renderSettings(); } catch (e) { err(e); } }
   };
@@ -394,7 +470,7 @@ function renderSettings() {
     const b = $('#fIpBtn'); b.disabled = true;
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
-  $('#fUpd').onclick = () => checkUpdate(true);
+  if (!MOBILE) $('#fUpd').onclick = () => checkUpdate(true);
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
@@ -422,6 +498,7 @@ function renderUpdate() {
   if (b) b.onclick = u.state === 'ready' ? relaunch : downloadUpdate;
 }
 async function checkUpdate(manual) {
+  if (MOBILE || !T.updater) return;
   try {
     const up = await T.updater.check();
     if (up) { S.upd = { state: 'avail', version: up.version, notes: (up.body || '').split('\n')[0].slice(0, 60), obj: up }; renderUpdate(); }
@@ -478,7 +555,7 @@ function onEvent(ev) {
     case 'message': {
       const key = keyOf(ev);
       const t = S.typing.get(key); if (t) { clearTimeout(t.get(ev.peer)); t.delete(ev.peer); }
-      const visible = key === S.active && S.view === 'chat' && document.hasFocus();
+      const visible = chatVisible(key);
       if (!visible) S.unread.set(key, (S.unread.get(key) || 0) + 1);
       addMessage(ev);
       if (!visible) notify(key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
@@ -514,7 +591,7 @@ function onEvent(ev) {
       $('#xferDot').hidden = ![...S.transfers.values()].some((t) => t.state === 'active' || t.state === 'offered');
       if (!prev) {
         if (ev.state === 'offered') {
-          if (!(S.active === ev.peer && S.view === 'chat')) S.unread.set(ev.peer, (S.unread.get(ev.peer) || 0) + 1);
+          if (!chatVisible(ev.peer)) S.unread.set(ev.peer, (S.unread.get(ev.peer) || 0) + 1);
           toast(`${peerName(ev.peer)} mengirim file`, `${ev.name} · ${size(ev.size)}`, 'info');
           notify(`${peerName(ev.peer)} ingin mengirim file`, `${ev.name} · ${size(ev.size)}`);
         }
@@ -540,9 +617,9 @@ function onEvent(ev) {
 // ---------- window dragging ----------
 // The whole top area (rail, list title, chat header, thin top strip) moves the window,
 // not just a few pixels. Buttons and text inside keep working.
-const appWin = T.window.getCurrentWindow();
+const appWin = MOBILE ? null : T.window.getCurrentWindow();
 document.addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || !e.target.closest('[data-drag]')) return;
+  if (MOBILE || e.button !== 0 || !e.target.closest('[data-drag]')) return;
   if (e.target.closest('button, a, input, textarea, select, .bub, .fc, .selectable, .enc, [role=menu]')) return;
   e.preventDefault();
   if (e.detail === 2) appWin.toggleMaximize();
@@ -560,7 +637,7 @@ document.addEventListener('mousedown', (e) => {
     await T.event.listen('core', (e) => onEvent(e.payload));
     await refreshPeers();
     (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
-    await openChat(PUBLIC);
+    await openChat(PUBLIC, !MOBILE);
   } catch (e) { err(e); }
   checkUpdate(false);
   setInterval(() => checkUpdate(false), 6 * 3600 * 1000);

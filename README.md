@@ -37,6 +37,25 @@ SAPAKU_DATA_DIR=/tmp/sapaku-b cargo run -p lanchat-app
 
 Tes: `cargo test -p chat_core`
 
+## Android
+
+APK dibuat otomatis oleh workflow **Android** (`.github/workflows/android.yml`) setiap push ke `main`,
+setiap PR, atau manual lewat tab Actions > Android > Run workflow. Unduh `Sapaku-Android` di bagian
+Artifacts, kirim file `.apk` ke HP, lalu pasang (izinkan "Instal aplikasi tidak dikenal").
+
+- Proyek Android ada di `app/src-tauri/gen/android` (dibuat `tauri android init`, lalu disesuaikan):
+  izin jaringan, *multicast lock* agar penemuan otomatis jalan di Wi-Fi, dan `SapakuPlugin.kt`
+  untuk membuka/membagikan file yang diterima.
+- File yang diterima disimpan di `Download/Sapaku`.
+- Tampilan HP: daftar percakapan penuh layar dengan tab di bawah, chat terbuka di atasnya,
+  tombol Kembali Android menutup chat.
+- APK tidak ikut update otomatis; pasang APK versi baru di atas yang lama.
+- Tanda tangan APK: isi secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`. Tanpa secret, APK memakai kunci sementara dan versi lama harus dihapus
+  dulu sebelum memasang versi baru.
+- Build lokal: `cd app && npx tauri android build --apk --target aarch64` (butuh Android SDK + NDK,
+  `ANDROID_HOME` dan `NDK_HOME`).
+
 ## Firewall
 
 Izinkan Sapaku saat Windows/macOS bertanya pertama kali. Yang dipakai: UDP 47700 (penemuan) dan TCP 47701 (chat dan file). Jika port 47701 terpakai, Sapaku otomatis memakai port lain.
