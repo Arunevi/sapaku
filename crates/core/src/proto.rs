@@ -62,6 +62,10 @@ pub enum Wire {
     /// Profile photo (small JPEG), sent after Hello and whenever it changes. Empty = no photo.
     /// Added last so older versions just ignore it as an unknown message.
     Photo { jpeg: Vec<u8> },
+    /// Call signaling (ring, answer, hang up, WebRTC offer/answer) as opaque JSON text from
+    /// the UI. The audio and video themselves go straight between the two devices.
+    /// Added last so older versions just ignore it as an unknown message.
+    Signal { data: String },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> anyhow::Result<Vec<u8>> {

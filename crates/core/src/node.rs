@@ -24,6 +24,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 const RECONNECT_EVERY: Duration = Duration::from_secs(20);
 /// A profile photo has to fit in one encrypted frame (64 KiB) with room to spare.
 pub const MAX_PHOTO_BYTES: usize = 48 * 1024;
+/// Largest call signaling message (an SDP offer with candidates is a few KB).
+pub const MAX_SIGNAL_BYTES: usize = 32 * 1024;
 
 pub struct NodeOptions {
     /// Where identity.json and history.sqlite live.
@@ -139,6 +141,8 @@ pub enum Event {
     Transfer(TransferView),
     /// A known contact connected with a different key than before.
     KeyChanged { peer: Uuid, name: String },
+    /// Call signaling from a contact (JSON text, see [`Node::send_signal`]).
+    Signal { peer: Uuid, data: String },
 }
 
 struct Peer {
@@ -925,6 +929,11 @@ impl Node {
                 }
             }
             Wire::Photo { jpeg } => self.store_peer_photo(from, &jpeg),
+            Wire::Signal { data } => {
+                if data.len() <= MAX_SIGNAL_BYTES {
+                    self.emit(Event::Signal { peer: from, data });
+                }
+            }
             Wire::Ping => writer.send(&encode(&Wire::Pong)?).await?,
             Wire::Pong | Wire::Hello { .. } | Wire::FileStream { .. } => {}
         }
@@ -974,6 +983,15 @@ impl Node {
                 }
             }
         }
+    }
+
+    /// Sends call signaling (JSON text made by the UI) to one contact over the encrypted
+    /// connection. Nothing is stored.
+    pub async fn send_signal(&self, peer: Uuid, data: String) -> Result<()> {
+        if data.len() > MAX_SIGNAL_BYTES {
+            bail!("data panggilan terlalu besar");
+        }
+        self.send_to(peer, &Wire::Signal { data }).await
     }
 
     /// `peer` None = public room.

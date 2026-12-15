@@ -29,6 +29,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+mod tls;
+
 pub const DEFAULT_PORT: u16 = 47710;
 const COOKIE: &str = "sapaku_guest";
 /// A phone with no open page is shown as away after this long...
@@ -67,7 +69,12 @@ struct Live {
 struct Server {
     port: u16,
     task: tokio::task::AbortHandle,
+    /// HTTPS twin for calls (microphone and camera need a secure page).
+    secure: Option<(u16, tokio::task::AbortHandle)>,
 }
+
+/// How long a link from the plain page to the secure page works.
+const HANDOFF_FOR: Duration = Duration::from_secs(120);
 
 struct Inner {
     opts: WebOptions,
@@ -76,6 +83,8 @@ struct Inner {
     live: tokio::sync::Mutex<HashMap<Uuid, Arc<Live>>>,
     server: Mutex<Option<Server>>,
     host_name: Mutex<String>,
+    /// One-time tokens that carry a phone's sign-in from the HTTP page to the HTTPS page.
+    handoff: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 /// Cheap to clone handle to the web host.
@@ -105,6 +114,8 @@ pub struct WebStatus {
     pub urls: Vec<String>,
     /// QR code (SVG) for the first link.
     pub qr_svg: Option<String>,
+    /// Port of the HTTPS page used for calls, if it could start.
+    pub secure_port: Option<u16>,
     pub guests: Vec<GuestView>,
     pub error: Option<String>,
 }
@@ -185,6 +196,7 @@ impl WebHost {
                 live: tokio::sync::Mutex::new(HashMap::new()),
                 server: Mutex::new(None),
                 host_name: Mutex::new(opts.host_name.clone()),
+                handoff: Mutex::new(HashMap::new()),
                 opts,
             }),
         };
@@ -216,13 +228,48 @@ impl WebHost {
         };
         let port = listener.local_addr()?.port();
         let app = self.router();
+        let plain = app.clone();
         let task = tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await {
+            if let Err(e) = axum::serve(listener, plain.into_make_service_with_connect_info::<SocketAddr>()).await {
                 tracing::warn!("web server: {e}");
             }
         });
-        *lock(&self.inner.server) = Some(Server { port, task: task.abort_handle() });
+        // Calls from a phone's browser need HTTPS; chat keeps working without it.
+        let secure = match self.serve_secure(port, app).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::warn!("Sapaku Web HTTPS: {e:#}");
+                None
+            }
+        };
+        *lock(&self.inner.server) = Some(Server { port, task: task.abort_handle(), secure });
         Ok(())
+    }
+
+    async fn serve_secure(&self, http_port: u16, app: Router) -> Result<(u16, tokio::task::AbortHandle)> {
+        let want = if self.inner.opts.port == 0 { 0 } else { http_port.wrapping_add(1) };
+        let listener = match tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, want)).await {
+            Ok(l) => l,
+            Err(e) if want != 0 => {
+                tracing::warn!("https port {want}: {e}; using a free port");
+                tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let port = listener.local_addr()?.port();
+        let dir = self.inner.opts.data_dir.join("tls");
+        let mut ips: Vec<IpAddr> = ranked_ips().into_iter().map(IpAddr::V4).collect();
+        ips.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let name = self.host_name();
+        let (cert, key) = tokio::task::spawn_blocking(move || tls::load_or_create(&dir, &ips, &name)).await??;
+        let acceptor = tls::acceptor(cert, key)?;
+        let task = tokio::spawn(tls::serve(listener, acceptor, app));
+        Ok((port, task.abort_handle()))
+    }
+
+    /// Port of the HTTPS page (for calls), if it is running.
+    pub fn secure_port(&self) -> Option<u16> {
+        lock(&self.inner.server).as_ref().and_then(|s| s.secure.as_ref().map(|(p, _)| *p))
     }
 
     /// Turn the web app on or off (remembered across restarts). Off also takes every phone offline.
@@ -233,6 +280,9 @@ impl WebHost {
         } else {
             if let Some(s) = lock(&self.inner.server).take() {
                 s.task.abort();
+                if let Some((_, t)) = s.secure {
+                    t.abort();
+                }
             }
             let all: Vec<Arc<Live>> = self.inner.live.lock().await.drain().map(|(_, l)| l).collect();
             for l in all {
@@ -287,7 +337,7 @@ impl WebHost {
             })
             .collect();
         guests.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.running.cmp(&a.running)).then(b.created.cmp(&a.created)));
-        WebStatus { enabled: port.is_some(), port, urls, qr_svg, guests, error: None }
+        WebStatus { enabled: port.is_some(), port, urls, qr_svg, secure_port: self.secure_port(), guests, error: None }
     }
 
     /// Disconnect a phone and forget it: its link stops working, its data is deleted.
@@ -356,6 +406,11 @@ impl WebHost {
     }
 
     fn auth(&self, headers: &HeaderMap) -> Option<GuestRec> {
+        self.auth_cookie(headers).map(|(g, _)| g)
+    }
+
+    /// The signed-in phone and its raw cookie value.
+    fn auth_cookie(&self, headers: &HeaderMap) -> Option<(GuestRec, String)> {
         let cookies = headers.get_all(header::COOKIE);
         for c in cookies.iter().filter_map(|v| v.to_str().ok()) {
             for part in c.split(';') {
@@ -368,7 +423,7 @@ impl WebHost {
                 if let Some(g) = lock(&self.inner.guests).get(&id)
                     && eq_ct(g.secret_hash.as_bytes(), sha_hex(secret).as_bytes())
                 {
-                    return Some(g.clone());
+                    return Some((g.clone(), v.to_string()));
                 }
             }
         }
@@ -442,7 +497,10 @@ impl WebHost {
             .route("/icon-180.png", get(|| async { asset("image/png", ICON_180) }))
             .route("/icon-512.png", get(|| async { asset("image/png", ICON_512) }))
             .route("/font.woff2", get(|| async { asset("font/woff2", FONT) }))
+            .route("/call.js", get(|| async { asset("text/javascript; charset=utf-8", CALL_JS) }))
             .route("/api/me", get(api_me))
+            .route("/api/secure", post(api_secure))
+            .route("/masuk-aman", get(secure_enter))
             .route("/api/join", post(api_join))
             .route("/api/logout", post(api_logout))
             .route("/api/upload/{peer}", post(api_upload).layer(DefaultBodyLimit::disable()))
@@ -463,6 +521,8 @@ pub fn qr_svg(text: &str) -> Result<String> {
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_JS: &[u8] = include_bytes!("../assets/app.js");
+/// Calls are shared with the app, so the phone page uses the app's own file.
+const CALL_JS: &[u8] = include_bytes!("../../../app/ui/call.js");
 const STYLE_CSS: &[u8] = include_bytes!("../assets/style.css");
 const MANIFEST: &[u8] = include_bytes!("../assets/manifest.webmanifest");
 const ICON_180: &[u8] = include_bytes!("../assets/icon-180.png");
@@ -532,6 +592,42 @@ async fn api_join(State(h): State<WebHost>, Json(req): Json<JoinReq>) -> Respons
         }
         Err(e) => fail(StatusCode::FORBIDDEN, format!("{e:#}")),
     }
+}
+
+/// From the plain page: a one-time link that opens the HTTPS page already signed in.
+async fn api_secure(State(h): State<WebHost>, headers: HeaderMap) -> Response {
+    let Some((_, cookie)) = h.auth_cookie(&headers) else { return fail(StatusCode::UNAUTHORIZED, "belum masuk") };
+    let Some(port) = h.secure_port() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "Mode aman belum bisa dinyalakan di komputer ini") };
+    // The address the phone already reached this computer at.
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = match host.rsplit_once(':') {
+        Some((hn, p)) if p.chars().all(|c| c.is_ascii_digit()) && !hn.is_empty() => hn,
+        _ => host,
+    };
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) {
+        return fail(StatusCode::BAD_REQUEST, "alamat tidak dikenal");
+    }
+    let token = random_hex(24);
+    {
+        let mut m = lock(&h.inner.handoff);
+        m.retain(|_, (_, t)| t.elapsed() < HANDOFF_FOR);
+        m.insert(token.clone(), (cookie, Instant::now()));
+    }
+    Json(serde_json::json!({ "url": format!("https://{host}:{port}/masuk-aman?h={token}") })).into_response()
+}
+
+/// On the HTTPS page: trade the one-time token for the same sign-in cookie, then open the app.
+async fn secure_enter(State(h): State<WebHost>, req: Request) -> Response {
+    let token = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("h="))).unwrap_or("").to_string();
+    let found = lock(&h.inner.handoff).remove(&token).filter(|(_, t)| t.elapsed() < HANDOFF_FOR);
+    let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    if let (Some((cookie, _)), Some(_)) = (found, req.extensions().get::<tls::Secure>()) {
+        // Not marked Secure: the plain page on the same address must keep the same cookie.
+        if let Ok(v) = HeaderValue::from_str(&format!("{COOKIE}={cookie}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")) {
+            res.headers_mut().insert(header::SET_COOKIE, v);
+        }
+    }
+    res
 }
 
 async fn api_logout(State(h): State<WebHost>, headers: HeaderMap) -> Response {
@@ -756,6 +852,10 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
             }
             "typing" => {
                 n.send_typing(req.peer, req.typing.unwrap_or(false)).await;
+                serde_json::Value::Null
+            }
+            "signal" => {
+                n.send_signal(req.peer.context("peer")?, req.text.unwrap_or_default()).await?;
                 serde_json::Value::Null
             }
             "accept" => {

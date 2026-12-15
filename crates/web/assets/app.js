@@ -87,6 +87,30 @@ function toast(t1, t2, opts = {}) {
 }
 const fail = (e) => toast('Gagal', String(e && e.message ? e.message : e), { bad: true });
 
+// ---------- calls (telpon & video call, shared with the app: /call.js) ----------
+const calls = window.SapakuCall({
+  send: (peer, obj) => call('signal', { peer, text: JSON.stringify(obj) }),
+  name: (id) => S.peers.get(id)?.name || 'Tidak dikenal',
+  avatar: (id) => avatar(id, S.peers.get(id)?.name),
+  online: (id) => !!S.peers.get(id)?.online,
+  toast: (t1, t2, kind) => toast(t1, t2, { bad: kind === 'bad', ms: 5000 }),
+  hostName: () => S.host,
+  // Microphone and camera need HTTPS: open the computer's HTTPS page, still signed in.
+  secure: async (params) => {
+    try {
+      const r = await fetch('/api/secure', { method: 'POST', cache: 'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Komputer tidak menjawab');
+      location.href = j.url + '#' + params;
+      return true;
+    } catch (e) {
+      toast('Mode aman belum bisa dipakai', String(e && e.message ? e.message : e), { bad: true, ms: 6000 });
+      return false;
+    }
+  },
+});
+let resumed = false;
+
 // ---------- screens ----------
 function show(id) {
   for (const s of ['join', 'main', 'chat']) $('#' + s).hidden = s !== id && !(id === 'chat' && s === 'main');
@@ -150,13 +174,22 @@ async function onInit(m) {
     try { S.msgs.set(k, await call('history', { peer: k === PUBLIC ? null : k, limit: 200 })); } catch {}
   }));
   renderAll();
+  // Arrived from the plain page to call or answer with the microphone.
+  if (!resumed && location.hash.length > 1) {
+    resumed = true;
+    const params = location.hash.slice(1);
+    history.replaceState(null, '', location.pathname);
+    calls.resume(params);
+  }
 }
 
 function onCore(ev) {
   switch (ev.type) {
+    case 'signal': calls.onSignal(ev.peer, ev.data); break;
     case 'peer': {
       const before = S.peers.get(ev.id);
       S.peers.set(ev.id, ev);
+      calls.peerChanged(ev);
       if (!before && !S.msgs.has(ev.id)) call('history', { peer: ev.id, limit: 200 }).then((h) => { S.msgs.set(ev.id, h); renderList(); }).catch(() => {});
       renderList();
       if (S.active === ev.id) renderHead();
@@ -328,6 +361,8 @@ function renderHead() {
     $('#chatWho').innerHTML = `${avatar(k, p?.name, st, true)}<div style="min-width:0"><div class="t1">${esc(p?.name || 'Tidak dikenal')}</div><div class="t2${st === 'online' ? ' on' : ''}">${STATUS_ID[st]}</div></div>`;
   }
   $('#attachBtn').hidden = k === PUBLIC;
+  $('#callBtns').innerHTML = k === PUBLIC ? '' : calls.buttons('ib');
+  $('#callBtns').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(k, b.dataset.call === 'video'); });
 }
 
 function items(k) {
