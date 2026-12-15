@@ -1,0 +1,48 @@
+# Mengunggah installer desktop dan latest.json dari rilis GitHub ke server update.
+# Dipanggil dari release.yml setiap kali build Windows atau Mac selesai, jadi Windows
+# tidak perlu menunggu Mac. latest.json diambil dari rilis saat job ini mulai, jadi
+# berisi semua platform yang sudah selesai dibangun.
+name: Publish update
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ambil file rilis
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir dist
+          gh release download "${{ inputs.tag }}" -D dist
+          ls -la dist
+      - name: Siapkan latest.json untuk server sendiri
+        run: python3 scripts/rewrite_latest.py dist/latest.json "https://sapaku.temuhati.site/update/${{ inputs.tag }}" > dist/latest.server.json
+      - name: Unggah ke server
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          # dewabiz-2 memakai SSH di port 22046; isi secret DEPLOY_PORT (kosong = 22)
+          P="${DEPLOY_PORT:-22}"
+          install -m 600 /dev/null ~/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
+          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          V="${{ inputs.tag }}"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
+          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
+          # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
+          scp -P "$P" -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"
