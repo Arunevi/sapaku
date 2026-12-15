@@ -395,7 +395,15 @@ footer{padding:28px 0 40px;color:var(--tx3);font-size:14px}
     var p=j.platforms||{},w=p['windows-x86_64']||p['windows-x86_64-nsis'],m=p['darwin-aarch64']||p['darwin-aarch64-app'];
     if(w)setWin(w.url);if(m)$('#dlMac').href=m.url;
   }).catch(function(){});
-  fetch('/update/Sapaku.apk',{method:'HEAD'}).then(function(r){if(!r.ok)throw 0;if(os==='android')$('#heroDl').href='/update/Sapaku.apk'}).catch(function(){var a=$('#dlApk');a.setAttribute('aria-disabled','true');a.lastChild.textContent='Segera hadir'});
+  // APK: pakai alamat berversi (tidak pernah tertukar dengan unduhan lama di cache browser);
+  // kalau belum ada, pakai Sapaku.apk dengan penanda waktu supaya selalu diambil ulang dari server.
+  function setApk(u){$('#dlApk').href=u;if(os==='android')$('#heroDl').href=u}
+  function apkFallback(){var u='/update/Sapaku.apk?t='+Date.now();return fetch(u,{method:'HEAD',cache:'no-store'}).then(function(r){if(!r.ok)throw 0;setApk(u)})}
+  fetch('/update/latest.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    var v=String(j.version||'');if(!/^[0-9.]+$/.test(v))throw 0;
+    var u='/update/v'+v+'/Sapaku-'+v+'-android.apk';
+    return fetch(u,{method:'HEAD',cache:'no-store'}).then(function(r){if(!r.ok)throw 0;setApk(u)});
+  }).catch(apkFallback).catch(function(){var a=$('#dlApk');a.setAttribute('aria-disabled','true');a.lastChild.textContent='Segera hadir'});
 
   // animasi obrolan di jendela contoh
   var box=$('#msgs'),pv=$('#pv');
