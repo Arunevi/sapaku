@@ -33,9 +33,24 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !contains(inputs.runner, 'self-hosted') }}
         with:
           targets: ${{ inputs.mac && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # Di MacBook sendiri, ~/.cargo adalah milik pemiliknya. Rust dipakai langsung dari folder
+      # toolchain lewat rustup, jadi build tidak bergantung pada pintasan rustc/cargo di ~/.cargo/bin.
+      - name: Rust di MacBook sendiri
+        if: ${{ contains(inputs.runner, 'self-hosted') }}
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update \
+            ${{ inputs.mac && '--target aarch64-apple-darwin --target x86_64-apple-darwin' || '' }}
+          bin="$(dirname "$(rustup +stable which rustc)")"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/rustc" --version
+      # cache-bin mati: pembersihannya menghapus pintasan rustc/cargo di ~/.cargo/bin MacBook sendiri.
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
       - run: npm ci
         working-directory: app
       - uses: tauri-apps/tauri-action@v0
