@@ -193,3 +193,24 @@ async fn first_run_name_and_photo() {
     assert!(!a2.profile().needs_name);
     assert_eq!(a2.profile().name, "Andi Wijaya");
 }
+
+#[tokio::test]
+async fn call_signals_pass_both_ways() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    let aid = a.profile().id;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+
+    a.send_signal(bid, r#"{"t":"ring","call":"1","video":false}"#.into()).await.unwrap();
+    let (from, data) = wait_for(&mut brx, |e| match e { Event::Signal { peer, data } => Some((*peer, data.clone())), _ => None }).await;
+    assert_eq!(from, aid);
+    assert!(data.contains("ring"));
+    b.send_signal(aid, r#"{"t":"accept","call":"1"}"#.into()).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Signal { peer, data } if *peer == bid && data.contains("accept")).then_some(())).await;
+    // too big is refused before sending
+    assert!(a.send_signal(bid, "x".repeat(MAX_SIGNAL_BYTES + 1)).await.is_err());
+    // nothing about calls lands in chat history
+    assert!(a.history(Some(bid), 10).unwrap().is_empty());
+}

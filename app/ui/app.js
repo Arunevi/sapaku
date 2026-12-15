@@ -69,6 +69,16 @@ const avatar = (id, name, st, sm) => {
 const peerSt = (p) => (p.online ? p.status : 'offline');
 const err = (e) => toast('Gagal', String(e), 'bad');
 
+// ---------- calls (telpon & video call, see call.js) ----------
+const calls = window.SapakuCall({
+  send: (peer, obj) => invoke('send_signal', { peer, data: JSON.stringify(obj) }),
+  name: (id) => peerName(id),
+  avatar: (id) => avatar(id, peerName(id)),
+  online: (id) => !!S.peers.get(id)?.online,
+  toast: (title, body, kind) => toast(title, body, kind === 'info' ? 'ok' : kind),
+  notify: (title, body) => notify(title, body),
+});
+
 // ---------- theme ----------
 const mq = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
@@ -212,8 +222,9 @@ function renderHead() {
   }
   const p = S.peers.get(key) || { id: key, name: 'Tidak dikenal', online: false, status: 'online' };
   const st = p.online ? STATUS_ID[p.status] : 'Offline';
-  $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
+  $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div>${calls.buttons('ib')}<button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
   $('#headAttach').onclick = pickFiles;
+  $('#chatHead').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(key, b.dataset.call === 'video'); });
   bindBack();
 }
 const backBtn = () => (MOBILE ? `<button class="ib back" id="backBtn" aria-label="Kembali" title="Kembali">${ICON.back}</button>` : '');
@@ -701,6 +712,7 @@ function onEvent(ev) {
     case 'peer': {
       const prev = S.peers.get(ev.id);
       S.peers.set(ev.id, ev);
+      calls.peerChanged(ev);
       if (prev && prev.online !== ev.online && !ev.online) S.typing.forEach((m) => m.delete(ev.id));
       renderContacts();
       if (S.active === ev.id || S.active === PUBLIC) renderHead();
@@ -762,6 +774,9 @@ function onEvent(ev) {
       patchTransfer(ev);
       break;
     }
+    case 'signal':
+      calls.onSignal(ev.peer, ev.data);
+      break;
     case 'keyChanged':
       toast('Kunci kontak berubah', `${ev.name} tersambung dengan kunci berbeda dari sebelumnya. Pastikan ini orang yang sama.`, 'warn');
       break;

@@ -187,3 +187,129 @@ async fn phone_joins_chats_and_swaps_files() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
 }
+
+/// Accepts any certificate: the test only checks the HTTPS page works, like a phone that
+/// tapped through the warning.
+#[derive(Debug)]
+struct AnyCert(std::sync::Arc<tokio_rustls::rustls::crypto::CryptoProvider>);
+impl tokio_rustls::rustls::client::danger::ServerCertVerifier for AnyCert {
+    fn verify_server_cert(
+        &self,
+        _: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        _: &[tokio_rustls::rustls::pki_types::CertificateDer<'_>],
+        _: &tokio_rustls::rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: tokio_rustls::rustls::pki_types::UnixTime,
+    ) -> Result<tokio_rustls::rustls::client::danger::ServerCertVerified, tokio_rustls::rustls::Error> {
+        Ok(tokio_rustls::rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        d: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        tokio_rustls::rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &tokio_rustls::rustls::pki_types::CertificateDer<'_>,
+        d: &tokio_rustls::rustls::DigitallySignedStruct,
+    ) -> Result<tokio_rustls::rustls::client::danger::HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        tokio_rustls::rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<tokio_rustls::rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// GET over HTTPS; returns (status, head, body). Also returns the server certificate.
+#[allow(deprecated)]
+async fn https_get(port: u16, path: &str) -> (u16, String, Vec<u8>, Vec<u8>) {
+    use tokio_rustls::rustls;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(AnyCert(provider)))
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+    let mut s = tokio_rustls::TlsConnector::from(std::sync::Arc::new(cfg)).connect(name, tcp).await.unwrap();
+    let cert = s.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut out = vec![];
+    let _ = s.read_to_end(&mut out).await;
+    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&out[..split]).to_string();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, head, out[split + 4..].to_vec(), cert)
+}
+
+#[tokio::test]
+async fn phone_switches_to_https_and_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = WebHost::start(WebOptions { data_dir: tmp.path().join("web"), port: 0, host_name: "Kantor-PC".into(), discovery: false }).await.unwrap();
+    let port = host.port().unwrap();
+    let sport = host.secure_port().expect("https twin runs");
+    assert_eq!(host.status().await.secure_port, Some(sport));
+    assert_eq!(http(port, "GET", "/call.js", None, b"").await.0, 200);
+
+    let code = host.code();
+    let (_, head, _) = http(port, "POST", "/api/join", None, json!({"code": code, "name":"Rika"}).to_string().as_bytes()).await;
+    let cookie = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().split(';').next().unwrap().to_string();
+
+    // The plain page asks for a one-time link to the secure page.
+    assert_eq!(http(port, "POST", "/api/secure", None, b"").await.0, 401);
+    let (s, _, body) = http(port, "POST", "/api/secure", Some(&cookie), b"").await;
+    assert_eq!(s, 200);
+    let url = serde_json::from_slice::<Value>(&body).unwrap()["url"].as_str().unwrap().to_string();
+    let prefix = format!("https://127.0.0.1:{sport}/masuk-aman?h=");
+    assert!(url.starts_with(&prefix), "{url}");
+    let path = &url[format!("https://127.0.0.1:{sport}").len()..];
+
+    // Over HTTPS the link signs the phone in with the same cookie, once.
+    let (s, head, _, cert) = https_get(sport, path).await;
+    assert_eq!(s, 303);
+    assert!(head.to_lowercase().contains("location: /"), "{head}");
+    let set = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).expect("cookie set");
+    assert_eq!(set.split(';').next().unwrap(), cookie);
+    assert!(!set.to_lowercase().contains("secure"), "the plain page must keep its cookie");
+    let (_, head, _, _) = https_get(sport, path).await;
+    assert!(!head.contains("set-cookie"), "token works once");
+    let (s, _, page, _) = https_get(sport, "/").await;
+    assert_eq!(s, 200);
+    assert!(String::from_utf8_lossy(&page).contains("Kantor-PC"));
+    assert!(!cert.is_empty());
+    // A restart keeps the same certificate (phones don't see the warning again).
+    host.set_enabled(false).await.unwrap();
+    host.set_enabled(true).await.unwrap();
+    let sport2 = host.secure_port().unwrap();
+    assert_eq!(https_get(sport2, "/").await.3, cert);
+    let port = host.port().unwrap();
+
+    // Call signaling between the phone page and a desktop user.
+    let mut req = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    req.headers_mut().insert("cookie", cookie.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let init = ws_wait(&mut ws, |v| v["ev"] == "init").await;
+    let phone_id: uuid::Uuid = init["me"]["id"].as_str().unwrap().parse().unwrap();
+    let phone_port = init["me"]["tcpPort"].as_u64().unwrap() as u16;
+    let mut o = NodeOptions::new(tmp.path().join("budi/data"), tmp.path().join("budi/dl"), "Budi");
+    o.tcp_port = 0;
+    o.discovery = false;
+    let (budi, mut brx) = Node::start(o).await.unwrap();
+    budi.connect_addr(SocketAddr::from(([127, 0, 0, 1], phone_port))).await.unwrap();
+    let budi_id = budi.profile().id;
+    ws_wait(&mut ws, |v| v["data"]["type"] == "peer" && v["data"]["name"] == "Budi" && v["data"]["online"] == true).await;
+
+    budi.send_signal(phone_id, r#"{"t":"ring","call":"c1","video":true}"#.into()).await.unwrap();
+    let got = ws_wait(&mut ws, |v| v["data"]["type"] == "signal").await;
+    assert_eq!(got["data"]["peer"], budi_id.to_string());
+    assert!(got["data"]["data"].as_str().unwrap().contains("ring"));
+    ws.send(Message::Text(json!({"re":1,"op":"signal","peer":budi_id,"text":"{\"t\":\"accept\",\"call\":\"c1\"}"}).to_string().into())).await.unwrap();
+    assert_eq!(ws_wait(&mut ws, |v| v["re"] == 1).await["ok"], true);
+    wait_for(&mut brx, |e| matches!(e, Event::Signal { peer, data } if *peer == phone_id && data.contains("accept")).then_some(())).await;
+}

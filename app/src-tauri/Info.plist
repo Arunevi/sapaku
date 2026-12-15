@@ -4,5 +4,9 @@
 <dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Sapaku perlu akses jaringan lokal untuk menemukan rekan kerja di Wi-Fi/LAN yang sama dan mengirim chat serta file.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Sapaku memakai mikrofon untuk telpon dan video call dengan rekan di jaringan yang sama.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Sapaku memakai kamera untuk video call dengan rekan di jaringan yang sama.</string>
 </dict>
 </plist>

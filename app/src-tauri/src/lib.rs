@@ -111,6 +111,12 @@ async fn send_typing(s: tauri::State<'_, AppState>, peer: Option<String>, typing
     Ok(())
 }
 
+/// Call signaling (ring, answer, hang up, WebRTC offer/answer) to one contact.
+#[tauri::command]
+async fn send_signal(s: tauri::State<'_, AppState>, peer: String, data: String) -> R<()> {
+    s.node.send_signal(parse_id(&peer)?, data).await.map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn connect_ip(s: tauri::State<'_, AppState>, addr: String) -> R<String> {
     let addr = addr.trim();
@@ -249,6 +255,13 @@ fn android_downloads(app: &tauri::App, name: &str) -> Option<PathBuf> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        // Calls: the person starts or answers a call themselves, so let Sapaku's own page use
+        // the microphone and camera without the web view asking again. The system still asks
+        // once (macOS, Android) and its privacy settings still apply (Windows).
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone | tauri::webview::PermissionKind::Camera => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init());
@@ -322,6 +335,7 @@ pub fn run() {
             send_direct,
             send_public,
             send_typing,
+            send_signal,
             connect_ip,
             offer_files,
             accept_file,
