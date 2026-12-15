@@ -128,7 +128,7 @@ function renderContacts() {
   let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
   h += `<div class="sec-label">ONLINE · ${online.length}</div>`;
   h += online.map((p) => item(p.id, avatar(p.id, p.name, peerSt(p)), p.name)).join('');
-  if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan komputer lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau tambahkan lewat IP di Pengaturan.</div>`;
+  if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan komputer lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau <a href="#" data-goto="settings">tambahkan lewat IP</a>. Kontak yang pernah tersambung akan disambung ulang otomatis.</div>`;
   if (offline.length) {
     h += `<div class="sec-label">OFFLINE · ${offline.length}</div>`;
     h += offline.map((p) => item(p.id, avatar(p.id, p.name, 'offline'), p.name, ' off')).join('');
@@ -138,6 +138,8 @@ function renderContacts() {
   $('#lanCount').innerHTML = `<span class="sdot online"></span>${n} di LAN`;
 }
 $('#contacts').onclick = (e) => {
+  const g = e.target.closest('[data-goto]');
+  if (g) { e.preventDefault(); setView(g.dataset.goto); return; }
   const b = e.target.closest('.ci');
   if (b) openChat(b.dataset.key);
 };
@@ -170,12 +172,12 @@ function renderHead() {
   const key = S.active;
   if (key === PUBLIC) {
     const n = [...S.peers.values()].filter((p) => p.online).length;
-    $('#chatHead').innerHTML = `<span class="av public">${ICON.mega}</span><div class="meta" data-tauri-drag-region><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
+    $('#chatHead').innerHTML = `<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
     return;
   }
   const p = S.peers.get(key) || { id: key, name: 'Tidak dikenal', online: false, status: 'online' };
   const st = p.online ? STATUS_ID[p.status] : 'Offline';
-  $('#chatHead').innerHTML = `${avatar(p.id, p.name, peerSt(p))}<div class="meta" data-tauri-drag-region><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
+  $('#chatHead').innerHTML = `${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
   $('#headAttach').onclick = pickFiles;
 }
 function fileCard(t) {
@@ -359,14 +361,14 @@ function renderTransfers() {
     const dir = t.direction === 'out' ? 'Ke ' : 'Dari ';
     return `<div class="xrow" data-tid="${t.id}" style="animation-delay:0s"><div class="meta"><span class="cs">${dir}${esc(peerName(t.peer))} · ${hhmm(t.ts)}</span>${fileCard(t).replace('class="fc', 'style="width:100%;max-width:none;box-shadow:none" class="fc')}</div></div>`;
   };
-  $('#transfersView').innerHTML = `<h2>Transfer file</h2><p class="lead">File disimpan ke <span class="mono selectable">${esc(S.downloadDir)}</span> · <a href="#" id="openDl">Buka folder</a></p>${list.length ? list.map(row).join('') : '<div class="empty" style="margin-top:80px"><h3>Belum ada transfer</h3><div>Seret file ke jendela chat untuk mengirim.</div></div>'}`;
+  $('#transfersView').innerHTML = `<h2 data-drag>Transfer file</h2><p class="lead">File disimpan ke <span class="mono selectable">${esc(S.downloadDir)}</span> · <a href="#" id="openDl">Buka folder</a></p>${list.length ? list.map(row).join('') : '<div class="empty" style="margin-top:80px"><h3>Belum ada transfer</h3><div>Seret file ke jendela chat untuk mengirim.</div></div>'}`;
   $('#openDl').onclick = (e) => { e.preventDefault(); T.opener.openPath(S.downloadDir).catch(err); };
 }
 $('#transfersView').onclick = transferAction;
 
 function renderSettings() {
   const me = S.me;
-  $('#settingsView').innerHTML = `<h2>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
+  $('#settingsView').innerHTML = `<h2 data-drag>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
   <div class="form">
     <div class="row" style="gap:14px;align-items:flex-end">${avatar(me.id, me.name)}
       <div class="field grow"><label for="fName">Nama tampilan</label><input id="fName" maxlength="48" value="${esc(me.name)}"></div>
@@ -375,8 +377,9 @@ function renderSettings() {
     <div class="field"><span class="flabel">Folder unduhan</span><div class="row"><input id="fDir" readonly value="${esc(S.downloadDir)}" style="flex:1"><button class="pb sec" id="fDirBtn">Ubah…</button></div></div>
     <div class="field"><label for="fTheme">Tema</label><select id="fTheme"><option value="system">Ikuti sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select></div>
     <div class="field"><label for="fIp">Tambah komputer lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
+    <div class="box"><div class="meta"><span class="ct">Alamat IP komputer ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
-    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">Update otomatis aktif</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
+    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">Update otomatis dari sapaku.temuhati.site</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
   </div>`;
   $('#fTheme').value = S.theme;
   $('#fTheme').onchange = (e) => { S.theme = e.target.value; localStorage.setItem('theme', S.theme); applyTheme(); };
@@ -392,6 +395,7 @@ function renderSettings() {
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
   $('#fUpd').onclick = () => checkUpdate(true);
+  invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
 
@@ -520,6 +524,18 @@ function onEvent(ev) {
       break;
   }
 }
+
+// ---------- window dragging ----------
+// The whole top area (rail, list title, chat header, thin top strip) moves the window,
+// not just a few pixels. Buttons and text inside keep working.
+const appWin = T.window.getCurrentWindow();
+document.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !e.target.closest('[data-drag]')) return;
+  if (e.target.closest('button, a, input, textarea, select, .bub, .fc, .selectable, .enc, [role=menu]')) return;
+  e.preventDefault();
+  if (e.detail === 2) appWin.toggleMaximize();
+  else appWin.startDragging();
+});
 
 // ---------- start ----------
 (async function init() {

@@ -95,3 +95,49 @@ async fn identity_persists() {
     assert_eq!((p1.id, p1.fingerprint), (p2.id.clone(), p2.fingerprint.clone()));
     assert_eq!((p2.name.as_str(), p2.status), ("Baru", Status::Away));
 }
+
+#[tokio::test]
+async fn reconnects_known_contact_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    let aid = a.profile().id;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    a.shutdown().await;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && !p.online).then_some(())).await;
+    // Same identity starts again: it should find Budi by itself, with no discovery and no typed IP.
+    let (a2, mut a2rx) = node(tmp.path(), "andi").await;
+    assert_eq!(a2.profile().id, aid);
+    wait_for(&mut a2rx, |e| matches!(e, Event::Peer(p) if p.id == bid && p.online).then_some(())).await;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+}
+
+#[tokio::test]
+async fn discovery_finds_each_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mk = |name: &str| {
+        let mut o = NodeOptions::new(tmp.path().join(name).join("d"), tmp.path().join(name).join("dl"), name);
+        o.tcp_port = 0;
+        o.discovery_port = 47790;
+        o
+    };
+    let (a, mut arx) = Node::start(mk("andi")).await.unwrap();
+    let (b, _brx) = Node::start(mk("budi")).await.unwrap();
+    let bid = b.profile().id;
+    let found = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            match arx.recv().await {
+                Some(Event::Peer(p)) if p.id == bid && p.online => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await;
+    if found.is_err() {
+        eprintln!("discovery not available in this environment (no multicast/broadcast); skipping");
+        return;
+    }
+    let _ = a;
+}

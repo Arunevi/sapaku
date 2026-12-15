@@ -50,6 +50,11 @@ impl Store {
              CREATE INDEX IF NOT EXISTS messages_room ON messages(room, peer, ts);
              CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY, name TEXT NOT NULL, pubkey BLOB NOT NULL);",
         )?;
+        // v0.1.1: remember each contact's last address so we can reconnect without discovery.
+        let has_addr = db.prepare("SELECT addr FROM peers LIMIT 0").is_ok();
+        if !has_addr {
+            db.execute_batch("ALTER TABLE peers ADD COLUMN addr TEXT")?;
+        }
         Ok(Self { db })
     }
 
@@ -101,6 +106,21 @@ impl Store {
         Ok(out)
     }
 
+    pub fn remember_addr(&self, id: Uuid, addr: std::net::SocketAddr) -> Result<()> {
+        self.db.execute("UPDATE peers SET addr=?2 WHERE id=?1", params![id.to_string(), addr.to_string()])?;
+        Ok(())
+    }
+
+    /// Contacts we have connected to before, with their last known address.
+    pub fn known_addrs(&self) -> Result<Vec<(Uuid, String, std::net::SocketAddr)>> {
+        let mut st = self.db.prepare("SELECT id, name, addr FROM peers WHERE addr IS NOT NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|(id, name, a)| Some((id.parse().ok()?, name, a.parse().ok()?)))
+            .collect())
+    }
+
     /// Returns the previously trusted key if it differs from `key` (then the new key is stored).
     pub fn remember_key(&self, id: Uuid, name: &str, key: &[u8; 32]) -> Result<Option<Vec<u8>>> {
         let old: Option<Vec<u8>> = self
@@ -132,5 +152,7 @@ mod tests {
         assert_eq!(s.remember_key(p, "a", &[1; 32]).unwrap(), None);
         assert_eq!(s.remember_key(p, "a", &[1; 32]).unwrap(), None);
         assert_eq!(s.remember_key(p, "a", &[2; 32]).unwrap(), Some(vec![1; 32]));
+        s.remember_addr(p, "10.0.0.5:47701".parse().unwrap()).unwrap();
+        assert_eq!(s.known_addrs().unwrap(), vec![(p, "a".to_string(), "10.0.0.5:47701".parse().unwrap())]);
     }
 }

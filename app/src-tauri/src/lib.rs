@@ -99,6 +99,11 @@ fn list_transfers(s: tauri::State<'_, AppState>) -> Vec<TransferView> {
 }
 
 #[tauri::command]
+fn local_ips() -> Vec<String> {
+    chat_core::node::local_ipv4s()
+}
+
+#[tauri::command]
 fn download_dir(s: tauri::State<'_, AppState>) -> String {
     s.node.download_dir().display().to_string()
 }
@@ -157,6 +162,7 @@ pub fn run() {
             list_transfers,
             download_dir,
             set_download_dir,
+            local_ips,
         ])
         .build(tauri::generate_context!())
         .expect("error while building app");

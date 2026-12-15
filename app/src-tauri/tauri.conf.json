@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sapaku",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "site.temuhati.sapaku",
   "build": {
     "frontendDist": "../ui"
@@ -19,7 +19,10 @@
         "center": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 22, "y": 26 }
+        "trafficLightPosition": {
+          "x": 22,
+          "y": 26
+        }
       }
     ],
     "security": {
@@ -28,21 +31,44 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg", "app"],
+    "targets": [
+      "nsis",
+      "dmg",
+      "app"
+    ],
     "createUpdaterArtifacts": true,
     "category": "SocialNetworking",
     "shortDescription": "Chat dan kirim file di jaringan lokal",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "windows": {
-      "nsis": { "installMode": "currentUser", "languages": ["Indonesian", "English"] }
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": [
+          "Indonesian",
+          "English"
+        ],
+        "installerHooks": "./windows/hooks.nsh"
+      }
     },
-    "macOS": { "minimumSystemVersion": "11.0" }
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
   },
   "plugins": {
     "updater": {
       "pubkey": "GANTI_DENGAN_PUBLIC_KEY_UPDATER",
-      "endpoints": ["https://sapaku.temuhati.site/update/latest.json"],
-      "windows": { "installMode": "passive" }
+      "endpoints": [
+        "https://sapaku.temuhati.site/update/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

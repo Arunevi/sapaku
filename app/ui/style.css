@@ -10,6 +10,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .sr{position:absolute;left:-9999px}
 .grow{flex:1}
 .app{display:flex;height:100vh;transition:background-color .35s}
+.dragbar{position:fixed;top:0;left:0;right:0;height:12px;z-index:10}
+[data-drag]{cursor:default}
 .rail{width:76px;flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:0 0 16px;position:relative}
 .rail-top{height:16px;width:100%}
 body.mac .rail-top{height:52px}

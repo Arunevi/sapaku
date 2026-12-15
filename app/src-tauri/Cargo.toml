@@ -1,6 +1,6 @@
 [package]
 name = "lanchat-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "Chat dan kirim file di jaringan lokal"
 edition = "2024"
 

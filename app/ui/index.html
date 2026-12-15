@@ -7,9 +7,10 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="dragbar" data-drag aria-hidden="true"></div>
 <div id="app" class="app">
-  <nav class="rail" aria-label="Navigasi utama">
-    <div class="rail-top" data-tauri-drag-region></div>
+  <nav class="rail" data-drag aria-label="Navigasi utama">
+    <div class="rail-top"></div>
     <div class="logo" role="img" aria-label="Sapaku">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3"/><path d="M9.5 10.5h5"/></svg>
     </div>
@@ -27,8 +28,8 @@
   </nav>
 
   <section class="list" aria-label="Daftar percakapan">
-    <div class="list-head" data-tauri-drag-region>
-      <h1 data-tauri-drag-region>Pesan</h1>
+    <div class="list-head" data-drag>
+      <h1>Pesan</h1>
       <span class="lan" id="lanCount"><span class="sdot online"></span>0 di LAN</span>
     </div>
     <div class="search"><label for="q" class="sr">Cari</label>
@@ -41,7 +42,7 @@
 
   <main class="pane" id="pane">
     <section id="chatView" class="view">
-      <header class="chat-head" id="chatHead" data-tauri-drag-region></header>
+      <header class="chat-head" id="chatHead" data-drag></header>
       <div class="timeline" id="timeline" aria-live="polite"></div>
       <div class="composer-wrap">
         <div class="composer">

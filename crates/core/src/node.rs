@@ -21,6 +21,7 @@ const BEACON_EVERY: Duration = Duration::from_secs(5);
 const OFFLINE_AFTER: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
+const RECONNECT_EVERY: Duration = Duration::from_secs(20);
 
 pub struct NodeOptions {
     /// Where identity.json and history.sqlite live.
@@ -168,12 +169,32 @@ struct Inner {
     events: mpsc::UnboundedSender<Event>,
     beacon_now: Notify,
     udp: OnceLock<Arc<UdpSocket>>,
+    /// Peers we are currently dialing, so discovery doesn't start duplicate attempts.
+    dialing: Mutex<std::collections::HashSet<Uuid>>,
+    /// Last unicast beacon reply per peer (rate limit).
+    replied: Mutex<HashMap<Uuid, Instant>>,
 }
 
 /// Cheap to clone handle to the running node.
 #[derive(Clone)]
 pub struct Node {
     inner: Arc<Inner>,
+}
+
+/// This computer's LAN IPv4 addresses (to show in settings so others can add us by IP).
+pub fn local_ipv4s() -> Vec<String> {
+    let mut v: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(a) if !a.ip.is_link_local() => Some(a.ip.to_string()),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 pub fn fingerprint(key: &[u8; 32]) -> String {
@@ -281,6 +302,8 @@ impl Node {
                 events: tx,
                 beacon_now: Notify::new(),
                 udp: OnceLock::new(),
+                dialing: Mutex::new(Default::default()),
+                replied: Mutex::new(HashMap::new()),
             }),
         };
         let n = node.clone();
@@ -312,6 +335,16 @@ impl Node {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 n.sweep();
+            }
+        });
+        // Reconnect to contacts we've talked to before, even if broadcast/multicast is blocked
+        // (common with Windows firewall on "Public" networks or Wi-Fi client isolation of multicast).
+        let n = node.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            loop {
+                n.reconnect_known();
+                tokio::time::sleep(RECONNECT_EVERY).await;
             }
         });
         Ok((node, rx))
@@ -436,10 +469,8 @@ impl Node {
         s.set_reuse_port(true)?;
         s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
         s.set_broadcast(true)?;
-        if let Err(e) = s.join_multicast_v4(&MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED) {
-            tracing::warn!("multicast join failed, using broadcast only: {e}");
-        }
         s.set_multicast_loop_v4(true).ok();
+        s.set_multicast_ttl_v4(1).ok();
         s.set_nonblocking(true)?;
         let sock = Arc::new(UdpSocket::from_std(s.into())?);
         let _ = self.inner.udp.set(sock.clone());
@@ -447,14 +478,9 @@ impl Node {
         let n = self.clone();
         let tx = sock.clone();
         tokio::spawn(async move {
+            let mut joined: std::collections::HashSet<Ipv4Addr> = Default::default();
             loop {
-                if let Ok(b) = encode(&n.beacon(false)) {
-                    for dst in [IpAddr::V4(MULTICAST_ADDR), IpAddr::V4(Ipv4Addr::BROADCAST)] {
-                        if let Err(e) = tx.send_to(&b, (dst, port)).await {
-                            tracing::trace!("beacon to {dst}: {e}");
-                        }
-                    }
-                }
+                n.announce(&tx, &mut joined, port).await;
                 tokio::select! {
                     _ = tokio::time::sleep(BEACON_EVERY) => {}
                     _ = n.inner.beacon_now.notified() => {}
@@ -470,18 +496,58 @@ impl Node {
                     continue;
                 };
                 if let Ok(b) = decode::<Beacon>(&buf[..len]) {
-                    n.on_beacon(b, src.ip());
+                    n.on_beacon(b, src).await;
                 }
             }
         });
         Ok(())
     }
 
-    fn on_beacon(&self, b: Beacon, ip: IpAddr) {
+    /// Send our beacon out of every IPv4 interface: multicast (with the interface chosen
+    /// explicitly) and the subnet's own broadcast address. A machine with VPN, Hyper-V, WSL
+    /// or Docker adapters otherwise only announces on its default-route interface.
+    async fn announce(&self, sock: &UdpSocket, joined: &mut std::collections::HashSet<Ipv4Addr>, port: u16) {
+        let Ok(b) = encode(&self.beacon(false)) else { return };
+        let ifaces: Vec<if_addrs::Ifv4Addr> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| !i.is_loopback())
+            .filter_map(|i| match i.addr {
+                if_addrs::IfAddr::V4(v4) if !v4.ip.is_link_local() => Some(v4),
+                _ => None,
+            })
+            .collect();
+        let sref = socket2::SockRef::from(sock);
+        for i in &ifaces {
+            if joined.insert(i.ip) {
+                if let Err(e) = sref.join_multicast_v4(&MULTICAST_ADDR, &i.ip) {
+                    tracing::debug!("join multicast on {}: {e}", i.ip);
+                }
+            }
+            if sref.set_multicast_if_v4(&i.ip).is_ok() {
+                let _ = sock.send_to(&b, (MULTICAST_ADDR, port)).await;
+            }
+            let bcast = i.broadcast.unwrap_or_else(|| {
+                let ip = u32::from(i.ip);
+                let mask = u32::from(i.netmask);
+                Ipv4Addr::from(ip | !mask)
+            });
+            if bcast != i.ip {
+                let _ = sock.send_to(&b, (bcast, port)).await;
+            }
+        }
+        if ifaces.is_empty() {
+            let _ = sock.send_to(&b, (MULTICAST_ADDR, port)).await;
+        }
+        let _ = sock.send_to(&b, (Ipv4Addr::BROADCAST, port)).await;
+    }
+
+    async fn on_beacon(&self, b: Beacon, src: SocketAddr) {
         if b.magic != MAGIC || b.version != PROTO_VERSION || b.id == self.inner.me.read().unwrap().0 {
             return;
         }
-        let first = !lock(&self.inner.peers).contains_key(&b.id);
+        let ip = src.ip();
+        let connected = lock(&self.inner.conns).contains_key(&b.id);
         self.update_peer(b.id, |p| {
             p.name = b.name.chars().take(48).collect();
             p.status = b.status;
@@ -491,9 +557,61 @@ impl Node {
             }
             p.last_beacon = if b.bye { None } else { Some(Instant::now()) };
         });
-        if first && !b.bye {
-            // Answer right away so the newcomer sees us without waiting 5 s.
-            self.inner.beacon_now.notify_one();
+        if b.bye || connected {
+            return;
+        }
+        // Reply straight to the sender. Windows Firewall lets a unicast answer to a
+        // broadcast/multicast through for a few seconds even when other inbound UDP is blocked,
+        // so the other side learns about us right away.
+        let reply = {
+            let mut r = lock(&self.inner.replied);
+            let due = r.get(&b.id).is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+            if due {
+                r.insert(b.id, Instant::now());
+            }
+            due
+        };
+        if reply {
+            if let (Some(sock), Ok(bytes)) = (self.inner.udp.get(), encode(&self.beacon(false))) {
+                let _ = sock.send_to(&bytes, src).await;
+            }
+        }
+        // Open the TCP connection now from whichever side can: once connected, both sides
+        // see each other online even if one firewall drops the other's beacons.
+        self.try_dial(b.id, SocketAddr::new(ip, b.tcp_port));
+    }
+
+    /// Background connection attempt; at most one at a time per peer.
+    fn try_dial(&self, id: Uuid, addr: SocketAddr) {
+        if lock(&self.inner.conns).contains_key(&id) || !lock(&self.inner.dialing).insert(id) {
+            return;
+        }
+        let n = self.clone();
+        tokio::spawn(async move {
+            match n.dial(addr).await {
+                Ok((got, _)) if got != id => tracing::debug!("{addr} is now {got}, expected {id}"),
+                Ok(_) => {}
+                Err(e) => tracing::debug!("dial {addr}: {e:#}"),
+            }
+            lock(&n.inner.dialing).remove(&id);
+        });
+    }
+
+    fn reconnect_known(&self) {
+        let known = match lock(&self.inner.store).known_addrs() {
+            Ok(k) => k,
+            Err(_) => return,
+        };
+        for (id, name, addr) in known {
+            // Show remembered contacts (offline) in the list even before they're reachable.
+            if !lock(&self.inner.peers).contains_key(&id) {
+                self.update_peer(id, |p| {
+                    p.name = name.clone();
+                    p.addr = Some(addr);
+                });
+            }
+            let addr = lock(&self.inner.peers).get(&id).and_then(|p| p.addr).unwrap_or(addr);
+            self.try_dial(id, addr);
         }
     }
 
@@ -559,6 +677,7 @@ impl Node {
         if lock(&self.inner.store).remember_key(id, &name, &remote_key)?.is_some() {
             self.emit(Event::KeyChanged { peer: id, name: name.clone() });
         }
+        let _ = lock(&self.inner.store).remember_addr(id, SocketAddr::new(ip, tcp_port));
         let generation = self.inner.next_gen.fetch_add(1, Ordering::Relaxed);
         lock(&self.inner.conns).insert(id, (generation, writer.clone()));
         self.update_peer(id, |p| {
