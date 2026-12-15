@@ -1,0 +1,15 @@
+# Versi satu file untuk Coolify "Dockerfile (tanpa Git)": salin seluruh isi ini ke Coolify.
+FROM nginx:1.27-alpine
+RUN printf '%s\n' \
+ 'server {' \
+ '  listen 80;' \
+ '  server_name _;' \
+ '  root /usr/share/nginx/html;' \
+ '  server_tokens off;' \
+ '  location = /healthz { default_type text/plain; return 200 "ok\n"; }' \
+ '  location = /update/latest.json { default_type application/json; add_header Cache-Control "no-cache, no-store, must-revalidate"; }' \
+ '  location /update/ { autoindex off; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
+ '  location / { default_type text/html; return 200 "<!doctype html><title>Sapaku</title><h1>Sapaku</h1><p>Server update untuk aplikasi Sapaku.</p>"; }' \
+ '}' > /etc/nginx/conf.d/default.conf \
+ && mkdir -p /usr/share/nginx/html/update
+EXPOSE 80
