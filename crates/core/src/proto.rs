@@ -59,6 +59,9 @@ pub enum Wire {
     FileStream { transfer_id: Uuid },
     Ping,
     Pong,
+    /// Profile photo (small JPEG), sent after Hello and whenever it changes. Empty = no photo.
+    /// Added last so older versions just ignore it as an unknown message.
+    Photo { jpeg: Vec<u8> },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> anyhow::Result<Vec<u8>> {

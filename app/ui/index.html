@@ -66,6 +66,22 @@
   </main>
 </div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="updmodal welcome" id="welcome" hidden>
+  <div class="updbox" role="dialog" aria-modal="true" aria-labelledby="wTitle">
+    <div class="updhero"><div class="logo big float"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3"/><path d="M9.5 10.5h5"/></svg></div></div>
+    <div class="updbody">
+      <div class="updtag">Selamat datang</div>
+      <h3 id="wTitle">Siapa nama Anda?</h3>
+      <div class="updver">Nama ini yang dilihat rekan di jaringan yang sama.</div>
+      <div class="wphoto">
+        <button class="avbtn" id="wPhoto" type="button" aria-label="Pilih foto profil"><span class="av" id="wAv"></span><span class="avcam"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span></button>
+        <span class="cs" id="wPhotoHint"></span>
+      </div>
+      <div class="field"><label for="wName">Nama tampilan</label><input id="wName" maxlength="48" placeholder="contoh: Rina (Keuangan)" autocomplete="name"></div>
+      <div class="updacts"><button class="pb pri" id="wGo" disabled>Mulai</button></div>
+    </div>
+  </div>
+</div>
 <div class="updmodal" id="updModal" hidden>
   <div class="updbox" role="dialog" aria-modal="true" aria-labelledby="updTitle">
     <div class="updhero"><div class="logo big float"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3"/><path d="M9.5 10.5h5"/></svg></div></div>

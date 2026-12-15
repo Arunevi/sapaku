@@ -42,6 +42,12 @@ async fn set_profile(s: tauri::State<'_, AppState>, name: String, status: Status
     Ok(p)
 }
 
+/// Profile photo from the UI, already shrunk to a small JPEG; `None` removes it.
+#[tauri::command]
+async fn set_photo(s: tauri::State<'_, AppState>, jpeg: Option<Vec<u8>>) -> R<Profile> {
+    s.node.set_photo(jpeg).await.map_err(|e| format!("{e:#}"))
+}
+
 fn web(s: &AppState) -> R<&sapaku_web::WebHost> {
     s.web.as_ref().ok_or_else(|| "Sapaku Web tidak tersedia di perangkat ini".to_string())
 }
@@ -310,6 +316,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_profile,
             set_profile,
+            set_photo,
             list_peers,
             history,
             send_direct,

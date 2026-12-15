@@ -22,6 +22,8 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 const RECONNECT_EVERY: Duration = Duration::from_secs(20);
+/// A profile photo has to fit in one encrypted frame (64 KiB) with room to spare.
+pub const MAX_PHOTO_BYTES: usize = 48 * 1024;
 
 pub struct NodeOptions {
     /// Where identity.json and history.sqlite live.
@@ -56,6 +58,10 @@ struct IdentityFile {
     status: Status,
     private_key: String,
     public_key: String,
+    /// The user typed this name themselves (not the device name we started with).
+    /// Missing in files from before this field existed.
+    #[serde(default)]
+    named: Option<bool>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -66,6 +72,10 @@ pub struct Profile {
     pub status: Status,
     pub fingerprint: String,
     pub tcp_port: u16,
+    /// First run: the app should ask for a name before anything else.
+    pub needs_name: bool,
+    /// Profile photo as a data: URL, if set.
+    pub photo: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -77,6 +87,8 @@ pub struct PeerView {
     pub ip: Option<String>,
     pub online: bool,
     pub fingerprint: Option<String>,
+    /// Profile photo as a data: URL, if the contact has one.
+    pub photo: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +149,7 @@ struct Peer {
     last_beacon: Option<Instant>,
     conn_gen: Option<u64>,
     online: bool,
+    photo: Option<String>,
 }
 
 impl Peer {
@@ -158,6 +171,11 @@ struct Inner {
     private_key: [u8; 32],
     public_key: [u8; 32],
     identity_path: PathBuf,
+    /// Our own photo (JPEG bytes) and the cache of contacts' photos.
+    photo: RwLock<Option<Vec<u8>>>,
+    photo_path: PathBuf,
+    photos_dir: PathBuf,
+    named: AtomicBool,
     download_dir: RwLock<PathBuf>,
     tcp_port: AtomicU16,
     discovery_port: u16,
@@ -182,6 +200,21 @@ struct Inner {
 #[derive(Clone)]
 pub struct Node {
     inner: Arc<Inner>,
+}
+
+/// `data:image/jpeg;base64,...` for showing a photo in the UI.
+fn photo_url(jpeg: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(23 + jpeg.len().div_ceil(3) * 4);
+    out.push_str("data:image/jpeg;base64,");
+    for c in jpeg.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }
 
 /// This computer's LAN IPv4 addresses (to show in settings so others can add us by IP).
@@ -270,11 +303,17 @@ impl Node {
                     status: Status::Online,
                     private_key: hex::encode(private),
                     public_key: hex::encode(public),
+                    named: Some(false),
                 };
                 std::fs::write(&identity_path, serde_json::to_vec_pretty(&f)?)?;
                 f
             }
         };
+        // Files from older versions: treat the name as chosen unless it is still the device name.
+        let named = ident.named.unwrap_or(ident.name != opts.default_name);
+        let photo_path = opts.data_dir.join("photo.jpg");
+        let photos_dir = opts.data_dir.join("photos");
+        let photo = std::fs::read(&photo_path).ok().filter(|b| !b.is_empty() && b.len() <= MAX_PHOTO_BYTES);
         let mut private_key = [0u8; 32];
         let mut public_key = [0u8; 32];
         hex::decode_to_slice(&ident.private_key, &mut private_key)?;
@@ -294,6 +333,10 @@ impl Node {
                 private_key,
                 public_key,
                 identity_path,
+                photo: RwLock::new(photo),
+                photo_path,
+                photos_dir,
+                named: AtomicBool::new(named),
                 download_dir: RwLock::new(opts.download_dir),
                 tcp_port: AtomicU16::new(listener.local_addr()?.port()),
                 discovery_port: opts.discovery_port,
@@ -388,7 +431,57 @@ impl Node {
 
     pub fn profile(&self) -> Profile {
         let (id, name, status) = self.inner.me.read().unwrap().clone();
-        Profile { id, name, status, fingerprint: fingerprint(&self.inner.public_key), tcp_port: self.tcp_port() }
+        Profile {
+            id,
+            name,
+            status,
+            fingerprint: fingerprint(&self.inner.public_key),
+            tcp_port: self.tcp_port(),
+            needs_name: !self.inner.named.load(Ordering::Relaxed),
+            photo: self.inner.photo.read().unwrap().as_deref().map(photo_url),
+        }
+    }
+
+    /// Set or remove (`None`) our profile photo and send it to everyone connected.
+    /// The app shrinks the picture to a small JPEG first.
+    pub async fn set_photo(&self, jpeg: Option<Vec<u8>>) -> Result<Profile> {
+        let jpeg = jpeg.filter(|b| !b.is_empty());
+        if let Some(b) = &jpeg {
+            if b.len() > MAX_PHOTO_BYTES {
+                bail!("foto terlalu besar");
+            }
+            if !b.starts_with(&[0xFF, 0xD8]) {
+                bail!("foto harus berformat JPEG");
+            }
+            std::fs::write(&self.inner.photo_path, b)?;
+        } else {
+            let _ = std::fs::remove_file(&self.inner.photo_path);
+        }
+        *self.inner.photo.write().unwrap() = jpeg.clone();
+        let bytes = encode(&Wire::Photo { jpeg: jpeg.unwrap_or_default() })?;
+        let writers: Vec<SecureWriter> = lock(&self.inner.conns).values().map(|(_, w)| w.clone()).collect();
+        for w in writers {
+            let _ = w.send(&bytes).await;
+        }
+        Ok(self.profile())
+    }
+
+    fn cached_photo(&self, id: Uuid) -> Option<String> {
+        std::fs::read(self.inner.photos_dir.join(format!("{id}.jpg"))).ok().filter(|b| !b.is_empty()).map(|b| photo_url(&b))
+    }
+
+    fn store_peer_photo(&self, id: Uuid, jpeg: &[u8]) {
+        let path = self.inner.photos_dir.join(format!("{id}.jpg"));
+        if jpeg.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else if jpeg.len() <= MAX_PHOTO_BYTES && jpeg.starts_with(&[0xFF, 0xD8]) {
+            let _ = std::fs::create_dir_all(&self.inner.photos_dir);
+            let _ = std::fs::write(path, jpeg);
+        } else {
+            return;
+        }
+        let url = (!jpeg.is_empty()).then(|| photo_url(jpeg));
+        self.update_peer(id, |p| p.photo = url);
     }
 
     pub fn tcp_port(&self) -> u16 {
@@ -418,6 +511,8 @@ impl Node {
         let mut f: IdentityFile = serde_json::from_slice(&std::fs::read(&self.inner.identity_path)?)?;
         f.name = name.clone();
         f.status = status;
+        f.named = Some(true);
+        self.inner.named.store(true, Ordering::Relaxed);
         std::fs::write(&self.inner.identity_path, serde_json::to_vec_pretty(&f)?)?;
         self.inner.beacon_now.notify_one();
         let writers: Vec<SecureWriter> = lock(&self.inner.conns).values().map(|(_, w)| w.clone()).collect();
@@ -436,6 +531,7 @@ impl Node {
             ip: p.addr.map(|a| a.ip().to_string()),
             online: p.online,
             fingerprint: p.pubkey.as_ref().map(fingerprint),
+            photo: p.photo.clone(),
         }
     }
 
@@ -471,6 +567,7 @@ impl Node {
                 last_beacon: None,
                 conn_gen: None,
                 online: false,
+                photo: self.cached_photo(id),
             });
             let before = Self::peer_view(id, p);
             f(p);
@@ -717,6 +814,15 @@ impl Node {
             p.pubkey = Some(remote_key);
             p.conn_gen = Some(generation);
         });
+        // Our photo goes separately: Hello stays small, and older versions ignore it.
+        if let Some(jpeg) = self.inner.photo.read().unwrap().clone() {
+            if let Ok(bytes) = encode(&Wire::Photo { jpeg }) {
+                let w = writer.clone();
+                tokio::spawn(async move {
+                    let _ = w.send(&bytes).await;
+                });
+            }
+        }
         let n = self.clone();
         self.bg(async move { n.read_loop(id, generation, reader, writer).await });
         Ok(id)
@@ -818,6 +924,7 @@ impl Node {
                     self.set_state(transfer_id, from, d, TransferState::Cancelled, Some("Dibatalkan oleh pengirim/penerima".into()));
                 }
             }
+            Wire::Photo { jpeg } => self.store_peer_photo(from, &jpeg),
             Wire::Ping => writer.send(&encode(&Wire::Pong)?).await?,
             Wire::Pong | Wire::Hello { .. } | Wire::FileStream { .. } => {}
         }
