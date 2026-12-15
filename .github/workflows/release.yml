@@ -106,3 +106,21 @@ jobs:
           # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
           scp -P "$P" -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"
+
+  # Skrip pasang satu baris (Mac: install.sh, Windows: install.ps1) selalu diperbarui di server,
+  # juga saat tidak ada versi baru.
+  install-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          P="${DEPLOY_PORT:-22}"
+          install -m 600 /dev/null ~/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
+          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new update-server/install.sh update-server/install.ps1 "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"

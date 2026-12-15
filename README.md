@@ -70,3 +70,12 @@ Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekee
 ## Lisensi font
 
 Plus Jakarta Sans, SIL Open Font License 1.1 (`app/ui/fonts/OFL.txt`).
+
+## Pasang tanpa peringatan keamanan (gratis)
+
+Installer belum ditandatangani sertifikat berbayar (Apple Developer / code signing Windows), jadi file yang diunduh lewat browser memunculkan peringatan. Pasang lewat perintah ini supaya tidak muncul:
+
+- **macOS** (Terminal): `curl -fsSL https://sapaku.temuhati.site/update/install.sh | sh`
+- **Windows** (PowerShell): `irm https://sapaku.temuhati.site/update/install.ps1 | iex`
+
+Keduanya selalu memasang versi terbaru dari server update. Setelah terpasang, update berikutnya lewat tombol di aplikasi.
