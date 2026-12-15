@@ -9,6 +9,14 @@ on:
       tag:
         type: string
         required: true
+  # Jalankan manual untuk mengirim ulang file rilis yang sudah ada di GitHub ke server,
+  # mis. kalau build sudah terunggah tapi job-nya tertahan.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: tag rilis, mis. v0.1.7
+        type: string
+        required: true
 
 permissions:
   contents: read
