@@ -64,38 +64,26 @@ jobs:
       tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
-  # Mac: coba mesin Mac GitHub dulu. Mesin itu sering penuh; kalau GitHub tidak
-  # memberi mesin (job dibatalkan setelah lama antre) atau build gagal, build diulang
-  # di Mac sendiri yang terpasang sebagai runner self-hosted (label: self-hosted, macOS, ARM64).
+  # Mac: bergantian antara mesin Mac GitHub dan MacBook sendiri (runner self-hosted),
+  # dengan batas tunggu sampai build mulai jalan. Urutannya ada di scripts/mac_build_chain.sh:
+  # GitHub 30 dtk, MacBook 30 dtk, GitHub 60 dtk, MacBook 60 dtk, GitHub 5 mnt, MacBook 5 mnt.
+  # Tiap percobaan adalah run "Build Mac" (mac-build.yml) yang dibatalkan kalau belum mulai.
   build-mac:
     needs: version
-    if: needs.version.outputs.skip != 'true'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      tag: ${{ needs.version.outputs.tag }}
-      runner: '"macos-latest"'
-      mac: true
-    secrets: inherit
-
-  build-mac-sendiri:
-    needs: [version, build-mac]
-    # hanya untuk rilis dari repo ini (push ke main, tag, atau dijalankan manual), tidak pernah untuk PR
-    if: >-
-      always() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
-      needs.build-mac.result != 'success' && needs.build-mac.result != 'skipped' &&
-      github.repository == 'Arunevi/sapaku' && github.event_name != 'pull_request'
-    uses: ./.github/workflows/desktop.yml
-    with:
-      tag: ${{ needs.version.outputs.tag }}
-      runner: '["self-hosted","macOS","ARM64"]'
-      mac: true
-    secrets: inherit
+    if: needs.version.outputs.skip != 'true' && github.repository == 'Arunevi/sapaku'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/mac_build_chain.sh "${{ needs.version.outputs.tag }}" "${{ github.sha }}"
 
   publish-mac:
-    needs: [version, build-mac, build-mac-sendiri]
-    if: >-
-      always() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
-      (needs.build-mac.result == 'success' || needs.build-mac-sendiri.result == 'success')
+    needs: [version, build-mac]
     concurrency: publish-update-${{ needs.version.outputs.tag }}
     uses: ./.github/workflows/publish-update.yml
     with:

@@ -1,9 +1,20 @@
 # Mac sendiri sebagai cadangan build Mac
 
-Build Mac di rilis (`.github/workflows/release.yml`) mencoba mesin Mac GitHub dulu.
-Mesin itu sering penuh. Kalau GitHub tidak memberi mesin dan membatalkan job-nya,
-atau build di sana gagal, job `build-mac-sendiri` mengulang build di Mac yang
-terpasang sebagai runner self-hosted dengan label bawaan `self-hosted`, `macOS`, `ARM64`.
+Build Mac di rilis (`.github/workflows/release.yml`) bergantian antara mesin Mac GitHub
+dan Mac yang terpasang sebagai runner self-hosted (label bawaan `self-hosted`, `macOS`,
+`ARM64`). Tiap giliran punya batas tunggu sampai build mulai jalan:
+
+1. GitHub, 30 detik
+2. MacBook, 30 detik
+3. GitHub, 60 detik
+4. MacBook, 60 detik
+5. GitHub, 5 menit
+6. MacBook, 5 menit
+
+Kalau build belum diambil mesin dalam batasnya, percobaan itu dibatalkan dan giliran
+berikutnya dimulai. Kalau build sudah mulai tapi gagal, giliran berikutnya juga dimulai.
+Kalau keenamnya tidak berhasil, rilis Mac dinyatakan gagal. Urutannya diatur di
+`scripts/mac_build_chain.sh`, dan tiap percobaan tampil sebagai run "Build Mac" di tab Actions.
 
 Job itu hanya jalan untuk rilis dari repo ini (push ke main, tag, atau Run workflow
 manual), tidak pernah untuk pull request.
@@ -25,8 +36,7 @@ manual), tidak pernah untuk pull request.
    ```
 
 4. Saat ada rilis, Mac harus menyala, tersambung internet, dan tidak tidur.
-   Kalau Mac mati, job-nya menunggu dan jalan sendiri begitu Mac menyala lagi
-   (GitHub menunggu sampai 24 jam).
+   Kalau Mac mati, gilirannya dilewati setelah batas tunggunya habis.
 
 ## Membangun ulang tanpa menaikkan versi
 

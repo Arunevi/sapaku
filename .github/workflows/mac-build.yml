@@ -1,0 +1,33 @@
+# Satu percobaan build Mac. Dijalankan oleh scripts/mac_build_chain.sh (job build-mac di
+# release.yml), yang membatalkan run ini kalau belum diambil mesin dalam batas waktunya.
+name: Build Mac
+run-name: Build Mac ${{ inputs.tag }} ${{ inputs.attempt }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: tag rilis, mis. v0.1.6
+        required: true
+      ref:
+        description: commit yang dibangun
+        required: true
+      runner:
+        description: label mesin dalam bentuk JSON
+        required: true
+      attempt:
+        description: penanda percobaan (diisi otomatis)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.repository == 'Arunevi/sapaku'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ inputs.tag }}
+      ref: ${{ inputs.ref }}
+      runner: ${{ inputs.runner }}
+      mac: true
+    secrets: inherit
