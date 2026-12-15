@@ -47,8 +47,11 @@ jobs:
           bin="$(dirname "$(rustup +stable which rustc)")"
           echo "$bin" >> "$GITHUB_PATH"
           "$bin/rustc" --version
-      # cache-bin mati: pembersihannya menghapus pintasan rustc/cargo di ~/.cargo/bin MacBook sendiri.
+      # Cache hanya di mesin GitHub. MacBook sendiri sudah menyimpan folder target di disknya,
+      # dan mengunggah cache ratusan MB dari sana bisa makan waktu lama sebelum rilis terkirim.
+      # cache-bin mati: pembersihannya menghapus pintasan rustc/cargo di ~/.cargo/bin.
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !contains(inputs.runner, 'self-hosted') }}
         with:
           cache-bin: false
       - run: npm ci
