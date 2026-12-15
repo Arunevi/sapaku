@@ -147,8 +147,8 @@ jobs:
           scp -P "$P" -i ~/deploy_key "$F" "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/Sapaku.apk.tmp"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/Sapaku.apk.tmp' '$DEPLOY_PATH/Sapaku.apk'"
 
-  # Skrip pasang satu baris (Mac: install.sh, Windows: install.ps1) selalu diperbarui di server,
-  # juga saat tidak ada versi baru.
+  # Skrip pasang satu baris (Mac: install.sh, Windows: install.ps1) dan landing page selalu
+  # diperbarui di server, juga saat tidak ada versi baru.
   install-scripts:
     runs-on: ubuntu-latest
     steps:
@@ -164,3 +164,8 @@ jobs:
           install -m 600 /dev/null ~/deploy_key
           printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
           scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new update-server/install.sh update-server/install.ps1 "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
+          # Landing page https://sapaku.temuhati.site/ (diganti sekaligus supaya tidak setengah jadi)
+          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "rm -rf '$DEPLOY_PATH/site.new' && mkdir -p '$DEPLOY_PATH/site.new'"
+          scp -r -P "$P" -i ~/deploy_key update-server/site/. "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/site.new/"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "rm -rf '$DEPLOY_PATH/site.old'; [ -d '$DEPLOY_PATH/site' ] && mv '$DEPLOY_PATH/site' '$DEPLOY_PATH/site.old'; mv '$DEPLOY_PATH/site.new' '$DEPLOY_PATH/site' && rm -rf '$DEPLOY_PATH/site.old'"
