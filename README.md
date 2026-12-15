@@ -1,0 +1,67 @@
+# Sapaku
+
+Aplikasi desktop untuk chat dan kirim file di jaringan lokal (LAN), tanpa server dan tanpa internet. Dibuat dengan Rust dan Tauri 2, untuk Windows dan macOS.
+
+- Komputer lain yang membuka Sapaku di Wi-Fi/LAN yang sama muncul otomatis (UDP multicast `239.255.77.77:47700` + broadcast).
+- Chat pribadi dan **Ruang Umum** (diterima semua orang yang online).
+- Kirim file dengan tombol atau seret-dan-lepas, ada terima/tolak, progress, dan cek SHA-256.
+- Semua lalu lintas terenkripsi dengan Noise XX (X25519 + ChaCha20-Poly1305), port TCP `47701`.
+- Riwayat chat tersimpan lokal (SQLite). Mode terang/gelap.
+- Update sekali klik dari `https://sapaku.temuhati.site/update/latest.json`.
+
+## Struktur
+
+| Folder | Isi |
+| --- | --- |
+| `crates/core` | Inti jaringan (`chat_core`): discovery, protokol, enkripsi, transfer file, riwayat. Tanpa UI, ada tes. |
+| `app/src-tauri` | Aplikasi Tauri: menghubungkan inti ke tampilan lewat command dan event. |
+| `app/ui` | Tampilan (HTML/CSS/JS biasa, tanpa build step). |
+| `.github/workflows` | CI (tes) dan Release (installer + unggah update). |
+
+## Menjalankan saat pengembangan
+
+Butuh Rust (stable) dan Node.js 22. Di Linux juga butuh paket WebKitGTK ([daftar paket Tauri](https://v2.tauri.app/start/prerequisites/)).
+
+```bash
+cd app
+npm install
+npm run dev
+```
+
+Menjalankan dua salinan di satu komputer (untuk uji coba):
+
+```bash
+SAPAKU_DATA_DIR=/tmp/sapaku-a cargo run -p lanchat-app
+SAPAKU_DATA_DIR=/tmp/sapaku-b cargo run -p lanchat-app
+```
+
+Tes: `cargo test -p chat_core`
+
+## Firewall
+
+Izinkan Sapaku saat Windows/macOS bertanya pertama kali. Yang dipakai: UDP 47700 (penemuan) dan TCP 47701 (chat dan file). Jika port 47701 terpakai, Sapaku otomatis memakai port lain.
+
+## Merilis versi baru (update otomatis)
+
+Persiapan sekali saja:
+
+1. Buat kunci tanda tangan update di komputer Anda: `cd app && npx tauri signer generate -w ~/.tauri/sapaku.key`. Simpan file kunci pribadi dan kata sandinya baik-baik: tanpa kunci ini update tidak bisa dibuat lagi.
+2. Salin isi kunci publik (`~/.tauri/sapaku.key.pub`) ke `app/src-tauri/tauri.conf.json` di `plugins.updater.pubkey`, menggantikan `GANTI_DENGAN_PUBLIC_KEY_UPDATER`.
+3. Di GitHub repo > Settings > Secrets and variables > Actions, tambahkan:
+   - `TAURI_SIGNING_PRIVATE_KEY`: isi file `~/.tauri/sapaku.key`
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: kata sandinya
+   - `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`: akses SSH ke server temuhati.site
+   - `DEPLOY_PATH`: folder web untuk `sapaku.temuhati.site` (misalnya `/var/www/sapaku`)
+4. Arahkan subdomain `sapaku.temuhati.site` ke server dan sajikan folder `DEPLOY_PATH` lewat HTTPS.
+
+Setiap rilis:
+
+1. Naikkan `version` di `app/src-tauri/tauri.conf.json` (misalnya `0.2.0`).
+2. `git tag v0.2.0 && git push origin v0.2.0`
+3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke `sapaku.temuhati.site/update/v0.2.0/` dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
+
+Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekeeper) menampilkan peringatan saat instalasi pertama. Di macOS, klik kanan aplikasi > Open. Update berikutnya tetap berjalan.
+
+## Lisensi font
+
+Plus Jakarta Sans, SIL Open Font License 1.1 (`app/ui/fonts/OFL.txt`).

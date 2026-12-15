@@ -1,0 +1,76 @@
+# Membuat installer Windows + macOS lalu mengunggah update ke server.
+# Jalankan dengan membuat tag versi, misalnya: git tag v0.2.0 && git push origin v0.2.0
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target universal-apple-darwin
+          - platform: windows-latest
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+        working-directory: app
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: Sapaku ${{ github.ref_name }}
+          releaseBody: Lihat catatan rilis di bawah.
+          releaseDraft: false
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}
+
+  publish-update:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ambil file rilis
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir dist
+          gh release download "${{ github.ref_name }}" -D dist
+          ls -la dist
+      - name: Siapkan latest.json untuk server sendiri
+        run: python3 scripts/rewrite_latest.py dist/latest.json "https://sapaku.temuhati.site/update/${{ github.ref_name }}" > dist/latest.server.json
+      - name: Unggah ke server
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          install -m 600 /dev/null ~/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
+          SSH="ssh -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          V="${{ github.ref_name }}"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/update/$V'"
+          scp -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/update/$V/"
+          # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
+          scp -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/update/latest.json.tmp"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/update/latest.json.tmp' '$DEPLOY_PATH/update/latest.json'"

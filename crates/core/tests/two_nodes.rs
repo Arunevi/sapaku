@@ -1,0 +1,97 @@
+use chat_core::*;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+async fn node(dir: &std::path::Path, name: &str) -> (Node, UnboundedReceiver<Event>) {
+    let mut o = NodeOptions::new(dir.join(name).join("data"), dir.join(name).join("dl"), name);
+    o.tcp_port = 0;
+    o.discovery = false;
+    Node::start(o).await.unwrap()
+}
+
+async fn wait_for<T>(rx: &mut UnboundedReceiver<Event>, mut f: impl FnMut(&Event) -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = rx.recv().await.expect("channel closed");
+            if let Some(v) = f(&e) {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for event")
+}
+
+#[tokio::test]
+async fn chat_public_and_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    assert_eq!(bid, b.profile().id);
+    let aid = a.profile().id;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+
+    // direct chat + delivery receipt
+    let sent = a.send_direct(bid, "halo budi".into()).await.unwrap();
+    let got = wait_for(&mut brx, |e| match e { Event::Message(m) => Some(m.clone()), _ => None }).await;
+    assert_eq!((got.text.as_str(), got.peer, got.room, got.mine), ("halo budi", aid, Room::Direct, false));
+    wait_for(&mut arx, |e| matches!(e, Event::Delivered { msg_id } if *msg_id == sent.id).then_some(())).await;
+    // reply goes back over the same connection
+    b.send_direct(aid, "halo juga".into()).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Message(m) if m.text == "halo juga").then_some(())).await;
+    assert_eq!(a.history(Some(bid), 10).unwrap().len(), 2);
+    assert!(a.history(Some(bid), 10).unwrap()[0].delivered);
+
+    // public room
+    let (_, n) = b.send_public("rapat jam 2".into()).await.unwrap();
+    assert_eq!(n, 1);
+    let m = wait_for(&mut arx, |e| match e { Event::Message(m) if m.room == Room::Public => Some(m.clone()), _ => None }).await;
+    assert_eq!(m.peer, bid);
+    assert_eq!(a.history(None, 10).unwrap().len(), 1);
+
+    // profile change propagates
+    a.set_profile("Andi W".into(), Status::Busy).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.name == "Andi W" && p.status == Status::Busy).then_some(())).await;
+
+    // file transfer, ~1 MB across many chunks
+    let src = tmp.path().join("laporan.bin");
+    let data: Vec<u8> = (0..1_000_003u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(&src, &data).unwrap();
+    let offer = a.offer_file(bid, src.clone()).await.unwrap();
+    let tid = wait_for(&mut brx, |e| match e {
+        Event::Transfer(t) if t.state == TransferState::Offered => Some(t.id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(tid, offer.id);
+    b.accept_file(tid, None).await.unwrap();
+    let done = wait_for(&mut brx, |e| match e {
+        Event::Transfer(t) if t.id == tid && t.state == TransferState::Done => Some(t.clone()),
+        Event::Transfer(t) if t.state == TransferState::Failed => panic!("failed: {:?}", t.error),
+        _ => None,
+    })
+    .await;
+    assert_eq!(std::fs::read(done.path.unwrap()).unwrap(), data);
+    wait_for(&mut arx, |e| matches!(e, Event::Transfer(t) if t.id == tid && t.state == TransferState::Done).then_some(())).await;
+
+    // second copy of the same file gets a new name; rejected offers are reported to the sender
+    let o2 = a.offer_file(bid, src.clone()).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Transfer(t) if t.id == o2.id).then_some(())).await;
+    b.reject_file(o2.id).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Transfer(t) if t.id == o2.id && t.state == TransferState::Rejected).then_some(())).await;
+}
+
+#[tokio::test]
+async fn identity_persists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _rx) = node(tmp.path(), "x").await;
+    let p1 = a.profile();
+    a.set_profile("Baru".into(), Status::Away).await.unwrap();
+    drop(a);
+    let (a2, _rx2) = node(tmp.path(), "x").await;
+    let p2 = a2.profile();
+    assert_eq!((p1.id, p1.fingerprint), (p2.id.clone(), p2.fingerprint.clone()));
+    assert_eq!((p2.name.as_str(), p2.status), ("Baru", Status::Away));
+}

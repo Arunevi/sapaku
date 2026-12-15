@@ -1,0 +1,539 @@
+// Sapaku UI: plain JS talking to the Rust core through Tauri commands and events.
+const APP_NAME = 'Sapaku';
+const T = window.__TAURI__;
+const invoke = T.core.invoke;
+const $ = (s) => document.querySelector(s);
+const PUBLIC = 'public';
+const ICON = {
+  check: '<svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  mega: '<svg viewBox="0 0 24 24" style="stroke:#fff;stroke-width:2.2"><path d="M4 10v4M8 8v8l9 4V4L8 8"/></svg>',
+  sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  moon: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
+};
+const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
+const PALETTE = ['#8B5CF6', '#3B82F6', '#EC4899', '#0EA5E9', '#F97316', '#10B981', '#6366F1', '#E11D48', '#14B8A6', '#A855F7'];
+const EXT = { ZIP: ['#E0E7FF', '#4338CA'], RAR: ['#E0E7FF', '#4338CA'], PDF: ['#FEE2E2', '#B91C1C'], PPTX: ['#FFEDD5', '#C2410C'], PPT: ['#FFEDD5', '#C2410C'], XLSX: ['#DCFCE7', '#15803D'], XLS: ['#DCFCE7', '#15803D'], CSV: ['#DCFCE7', '#15803D'], DOCX: ['#DBEAFE', '#1D4ED8'], DOC: ['#DBEAFE', '#1D4ED8'], PNG: ['#E0F2FE', '#0369A1'], JPG: ['#E0F2FE', '#0369A1'], JPEG: ['#E0F2FE', '#0369A1'], MP4: ['#F3E8FF', '#7E22CE'], MOV: ['#F3E8FF', '#7E22CE'] };
+
+const S = {
+  me: null,
+  peers: new Map(),
+  active: PUBLIC,
+  view: 'chat',
+  msgs: new Map(), // key -> [ChatMessage]
+  loaded: new Set(),
+  transfers: new Map(),
+  unread: new Map(),
+  typing: new Map(), // key -> Map(peerId -> timeout)
+  rendered: new Set(), // ids already drawn in the timeline (only new ones animate)
+  search: '',
+  theme: localStorage.getItem('theme') || 'system',
+  upd: { state: 'none' },
+  downloadDir: '',
+};
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+const colorOf = (id) => PALETTE[hash(id) % PALETTE.length];
+const initials = (name) => (name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+const hhmm = (ts) => new Date(ts).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+const dayLabel = (ts) => {
+  const d = new Date(ts), t = new Date();
+  const k = (x) => x.toDateString();
+  const y = new Date(t); y.setDate(t.getDate() - 1);
+  if (k(d) === k(t)) return 'Hari ini';
+  if (k(d) === k(y)) return 'Kemarin';
+  return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: d.getFullYear() === t.getFullYear() ? undefined : 'numeric' });
+};
+const size = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
+const extOf = (name) => { const e = (name.split('.').pop() || '').toUpperCase(); return e && e !== name.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
+const peerName = (id) => S.peers.get(id)?.name || 'Tidak dikenal';
+const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.peer);
+const avatar = (id, name, st, sm) => `<span class="av${sm ? ' sm' : ''}" style="background:${colorOf(id)}">${esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
+const peerSt = (p) => (p.online ? p.status : 'offline');
+const err = (e) => toast('Gagal', String(e), 'bad');
+
+// ---------- theme ----------
+const mq = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const dark = S.theme === 'dark' || (S.theme === 'system' && mq.matches);
+  document.documentElement.classList.toggle('dark', dark);
+  $('#themeBtn').innerHTML = dark ? ICON.sun : ICON.moon;
+  $('#themeBtn').title = dark ? 'Mode terang' : 'Mode gelap';
+}
+mq.addEventListener('change', applyTheme);
+$('#themeBtn').onclick = () => {
+  const dark = document.documentElement.classList.contains('dark');
+  S.theme = dark ? 'light' : 'dark';
+  localStorage.setItem('theme', S.theme);
+  applyTheme();
+  if (S.view === 'settings') renderSettings();
+};
+
+// ---------- toasts & notifications ----------
+function toast(title, body, kind = 'ok') {
+  const bg = kind === 'bad' ? '#DC2626' : kind === 'warn' ? '#D97706' : kind === 'info' ? 'var(--btn)' : '#16A34A';
+  const ic = kind === 'bad' ? ICON.x : kind === 'warn' ? ICON.warn : kind === 'info' ? ICON.down : ICON.check;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<div class="ti" style="background:${bg}">${ic}</div><div class="meta"><span class="ct">${esc(title)}</span><span class="cs">${esc(body)}</span></div>`;
+  $('#toasts').prepend(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 4200);
+}
+let notifyOk = null;
+async function notify(title, body) {
+  if (document.hasFocus()) return;
+  try {
+    if (notifyOk === null) {
+      notifyOk = await T.notification.isPermissionGranted();
+      if (!notifyOk) notifyOk = (await T.notification.requestPermission()) === 'granted';
+    }
+    if (notifyOk) T.notification.sendNotification({ title, body });
+  } catch (_) { /* notifications are optional */ }
+}
+
+// ---------- contacts ----------
+function lastOf(key) {
+  const l = S.msgs.get(key) || [];
+  const m = l[l.length - 1];
+  const t = [...S.transfers.values()].filter((x) => key !== PUBLIC && x.peer === key).sort((a, b) => a.ts - b.ts).pop();
+  if (t && (!m || t.ts > m.ts)) return { text: (t.direction === 'out' ? 'Anda: ' : '') + 'File · ' + t.name, ts: t.ts };
+  if (!m) return { text: key === PUBLIC ? 'Pesan untuk semua orang di LAN' : '', ts: 0 };
+  const who = m.mine ? 'Anda: ' : key === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
+  return { text: who + m.text.replace(/\s+/g, ' '), ts: m.ts };
+}
+function typingNames(key) {
+  const t = S.typing.get(key);
+  return t ? [...t.keys()].map(peerName) : [];
+}
+function renderContacts() {
+  const q = S.search.trim().toLowerCase();
+  const peers = [...S.peers.values()].filter((p) => !q || p.name.toLowerCase().includes(q));
+  const online = peers.filter((p) => p.online).sort((a, b) => lastOf(b.id).ts - lastOf(a.id).ts || a.name.localeCompare(b.name));
+  const offline = peers.filter((p) => !p.online).sort((a, b) => a.name.localeCompare(b.name));
+  const item = (key, avHtml, name, cls = '') => {
+    const l = lastOf(key);
+    const ty = typingNames(key);
+    const u = S.unread.get(key) || 0;
+    const pv = ty.length ? `<span class="pv ty">${key === PUBLIC ? esc(ty[0].split(' ')[0]) + ' ' : ''}sedang mengetik…</span>` : `<span class="pv">${esc(l.text)}</span>`;
+    return `<button class="ci${S.active === key && S.view === 'chat' ? ' on' : ''}${cls}" data-key="${esc(key)}">${avHtml}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span><span class="tm">${l.ts ? hhmm(l.ts) : ''}</span></span><span class="r1">${pv}${u ? `<span class="badge${key === PUBLIC ? ' amber' : ''}">${u}</span>` : ''}</span></span></button>`;
+  };
+  let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
+  h += `<div class="sec-label">ONLINE · ${online.length}</div>`;
+  h += online.map((p) => item(p.id, avatar(p.id, p.name, peerSt(p)), p.name)).join('');
+  if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan komputer lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau tambahkan lewat IP di Pengaturan.</div>`;
+  if (offline.length) {
+    h += `<div class="sec-label">OFFLINE · ${offline.length}</div>`;
+    h += offline.map((p) => item(p.id, avatar(p.id, p.name, 'offline'), p.name, ' off')).join('');
+  }
+  $('#contacts').innerHTML = h;
+  const n = [...S.peers.values()].filter((p) => p.online).length + 1;
+  $('#lanCount').innerHTML = `<span class="sdot online"></span>${n} di LAN`;
+}
+$('#contacts').onclick = (e) => {
+  const b = e.target.closest('.ci');
+  if (b) openChat(b.dataset.key);
+};
+$('#q').oninput = (e) => { S.search = e.target.value; renderContacts(); };
+
+// ---------- chat ----------
+async function openChat(key) {
+  S.active = key;
+  S.unread.delete(key);
+  setView('chat');
+  if (!S.loaded.has(key)) {
+    try {
+      const h = await invoke('history', { peer: key === PUBLIC ? null : key, limit: 300 });
+      const existing = S.msgs.get(key) || [];
+      const ids = new Set(h.map((m) => m.id));
+      S.msgs.set(key, [...h, ...existing.filter((m) => !ids.has(m.id))]);
+      S.loaded.add(key);
+    } catch (e) { err(e); }
+  }
+  S.rendered = new Set();
+  renderHead();
+  renderTimeline(true);
+  renderContacts();
+  $('#msg').placeholder = key === PUBLIC ? 'Kirim ke semua orang yang online…' : `Tulis pesan untuk ${peerName(key).split(' ')[0]}…`;
+  $('#attachBtn').hidden = key === PUBLIC;
+  $('#composerHint').textContent = key === PUBLIC ? 'Enter untuk kirim · pesan diterima semua orang yang sedang online' : 'Enter untuk kirim · Shift+Enter baris baru · seret file ke sini';
+  $('#msg').focus();
+}
+function renderHead() {
+  const key = S.active;
+  if (key === PUBLIC) {
+    const n = [...S.peers.values()].filter((p) => p.online).length;
+    $('#chatHead').innerHTML = `<span class="av public">${ICON.mega}</span><div class="meta" data-tauri-drag-region><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
+    return;
+  }
+  const p = S.peers.get(key) || { id: key, name: 'Tidak dikenal', online: false, status: 'online' };
+  const st = p.online ? STATUS_ID[p.status] : 'Offline';
+  $('#chatHead').innerHTML = `${avatar(p.id, p.name, peerSt(p))}<div class="meta" data-tauri-drag-region><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div><button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
+  $('#headAttach').onclick = pickFiles;
+}
+function fileCard(t) {
+  const [bg, fg] = EXT[extOf(t.name)] || ['#E2E8F0', '#334155'];
+  const pct = t.size ? Math.min(100, (t.done_bytes ?? t.doneBytes) / t.size * 100) : 100;
+  const done = t.doneBytes ?? 0;
+  let info, right = '', below = '';
+  const who = peerName(t.peer).split(' ')[0];
+  switch (t.state) {
+    case 'offered': info = `${esc(who)} ingin mengirim file · ${size(t.size)}`; below = `<div class="btns"><button class="pb sec" data-act="reject" data-id="${t.id}">Tolak</button><button class="pb sec" data-act="saveas" data-id="${t.id}">Simpan sebagai…</button><button class="pb pri" data-act="accept" data-id="${t.id}">Terima</button></div>`; break;
+    case 'waiting': info = `${size(t.size)} · menunggu ${esc(who)} menerima`; below = `<div class="btns"><button class="pb danger" data-act="cancel" data-id="${t.id}">Batalkan</button></div>`; break;
+    case 'active': info = `${size(done)} dari ${size(t.size)}${t.speed ? ' · ' + t.speed : ''}`; right = `<span class="pct">${Math.floor(pct)}%</span><button class="ib" data-act="cancel" data-id="${t.id}" aria-label="Batalkan" title="Batalkan">${ICON.x}</button>`; below = `<div class="bar"><i style="width:${pct}%"></i></div>`; break;
+    case 'done': info = `${size(t.size)} · ${t.direction === 'out' ? 'terkirim, hash cocok' : 'tersimpan'}`; right = `<span class="ok" role="img" aria-label="Selesai">${ICON.check}</span>`; if (t.direction === 'in' && t.path) below = `<div class="btns"><button class="pb sec" data-act="open" data-id="${t.id}">Buka</button><button class="pb sec" data-act="reveal" data-id="${t.id}">Tampilkan di folder</button></div>`; break;
+    case 'rejected': info = `<span class="bad">Ditolak</span>`; break;
+    case 'cancelled': info = `<span class="bad">Dibatalkan</span>`; break;
+    default: info = `<span class="bad">Gagal${t.error ? ': ' + esc(t.error) : ''}</span>`;
+  }
+  return `<div class="fc${t.state === 'offered' ? ' offer' : ''}"><div class="r1" style="gap:12px"><div class="fi" style="background:${bg};color:${fg}">${esc(extOf(t.name))}</div><div class="meta"><span class="nm" title="${esc(t.name)}">${esc(t.name)}</span><span class="cs">${info}</span></div>${right}</div>${below}</div>`;
+}
+function itemsFor(key) {
+  const msgs = (S.msgs.get(key) || []).map((m) => ({ ts: m.ts, id: m.id, m }));
+  const ts = key === PUBLIC ? [] : [...S.transfers.values()].filter((t) => t.peer === key).map((t) => ({ ts: t.ts, id: t.id, t }));
+  return [...msgs, ...ts].sort((a, b) => a.ts - b.ts);
+}
+function itemHtml(it, animate) {
+  if (it.t) return `<div class="mrow${it.t.direction === 'out' ? ' mine' : ''}${animate ? ' anim' : ''}" data-tid="${it.t.id}">${fileCard(it.t)}</div>`;
+  const m = it.m;
+  const pub = S.active === PUBLIC && !m.mine;
+  const meta = hhmm(m.ts) + (m.mine ? (m.delivered ? ' · Terkirim' : ' · Mengirim…') : '');
+  return `<div class="mrow${m.mine ? ' mine' : ''}${animate ? ' anim' : ''}" data-mid="${m.id}">${pub ? avatar(m.peer, peerName(m.peer), null, true) : ''}<div class="bub">${pub ? `<div class="who" style="color:${colorOf(m.peer)}">${esc(peerName(m.peer))}</div>` : ''}${esc(m.text)}<span class="tm">${meta}</span></div></div>`;
+}
+function renderTimeline(jump) {
+  if (S.view !== 'chat') return;
+  const tl = $('#timeline');
+  const nearBottom = tl.scrollHeight - tl.scrollTop - tl.clientHeight < 120;
+  const items = itemsFor(S.active);
+  let h = '', lastDay = '';
+  for (const it of items) {
+    const d = dayLabel(it.ts);
+    if (d !== lastDay) { h += `<div class="day">${d}</div>`; lastDay = d; }
+    h += itemHtml(it, !jump && !S.rendered.has(it.id));
+  }
+  items.forEach((it) => S.rendered.add(it.id));
+  const ty = typingNames(S.active);
+  if (ty.length) h += `<div class="typing" role="status" aria-label="Sedang mengetik"><span></span><span></span><span></span></div>${S.active === PUBLIC ? `<div class="typing-who">${esc(ty.join(', '))} sedang mengetik</div>` : ''}`;
+  if (!items.length && !ty.length) {
+    h = S.active === PUBLIC
+      ? `<div class="empty"><span class="av public" style="width:64px;height:64px;border-radius:20px">${ICON.mega}</span><h3>Ruang Umum</h3><div>Pesan di sini diterima semua orang yang sedang online di jaringan ini.</div></div>`
+      : `<div class="empty">${avatar(S.active, peerName(S.active))}<h3>${esc(peerName(S.active))}</h3><div>Mulai percakapan. Pesan dan file dikirim langsung lewat LAN dan terenkripsi.</div></div>`;
+  }
+  tl.innerHTML = h;
+  if (jump || nearBottom) tl.scrollTo({ top: tl.scrollHeight, behavior: jump ? 'auto' : 'smooth' });
+}
+function patchTransfer(t) {
+  // Update one card in place (progress ticks) instead of redrawing the whole chat.
+  const el = document.querySelector(`[data-tid="${t.id}"]`);
+  if (el && S.view === 'chat') el.innerHTML = fileCard(t);
+  else if (S.view === 'chat' && t.peer === S.active) renderTimeline();
+  if (S.view === 'transfers') renderTransfers();
+}
+$('#timeline').onclick = transferAction;
+
+async function transferAction(e) {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const id = b.dataset.id, t = S.transfers.get(id);
+  try {
+    switch (b.dataset.act) {
+      case 'accept': await invoke('accept_file', { id, saveAs: null }); break;
+      case 'saveas': {
+        const p = await T.dialog.save({ defaultPath: t?.name });
+        if (p) await invoke('accept_file', { id, saveAs: p });
+        break;
+      }
+      case 'reject': await invoke('reject_file', { id }); break;
+      case 'cancel': await invoke('cancel_transfer', { id }); break;
+      case 'open': await T.opener.openPath(t.path); break;
+      case 'reveal': await T.opener.revealItemInDir(t.path); break;
+    }
+  } catch (x) { err(x); }
+}
+
+async function send() {
+  const box = $('#msg');
+  const text = box.value;
+  if (!text.trim()) return;
+  box.value = '';
+  autosize();
+  stopTyping();
+  try {
+    const m = S.active === PUBLIC ? await invoke('send_public', { text }) : await invoke('send_direct', { peer: S.active, text });
+    addMessage(m);
+  } catch (e) {
+    box.value = text;
+    autosize();
+    err(e);
+  }
+}
+function addMessage(m) {
+  const key = keyOf(m);
+  const l = S.msgs.get(key) || [];
+  if (l.some((x) => x.id === m.id)) return;
+  l.push(m);
+  S.msgs.set(key, l);
+  if (key === S.active && S.view === 'chat') renderTimeline();
+  renderContacts();
+}
+function autosize() {
+  const b = $('#msg');
+  b.style.height = 'auto';
+  b.style.height = Math.min(160, b.scrollHeight) + 'px';
+  $('#sendBtn').className = 'pb send ' + (b.value.trim() ? 'pri' : 'sec');
+}
+let typingSent = false, typingTimer = null;
+function stopTyping() {
+  clearTimeout(typingTimer);
+  if (typingSent) { typingSent = false; invoke('send_typing', { peer: S.active === PUBLIC ? null : S.active, typing: false }).catch(() => {}); }
+}
+$('#msg').addEventListener('input', () => {
+  autosize();
+  if (!typingSent && $('#msg').value.trim()) {
+    typingSent = true;
+    invoke('send_typing', { peer: S.active === PUBLIC ? null : S.active, typing: true }).catch(() => {});
+  }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 3000);
+});
+$('#msg').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$('#sendBtn').onclick = send;
+
+async function offer(paths) {
+  if (S.active === PUBLIC || !paths?.length) return;
+  try {
+    const list = await invoke('offer_files', { peer: S.active, paths });
+    list.forEach((t) => S.transfers.set(t.id, t));
+    renderTimeline();
+    renderContacts();
+  } catch (e) { err(e); }
+}
+async function pickFiles() {
+  try {
+    const p = await T.dialog.open({ multiple: true, directory: false });
+    if (p) offer(Array.isArray(p) ? p : [p]);
+  } catch (e) { err(e); }
+}
+$('#attachBtn').onclick = pickFiles;
+
+// Native drag & drop gives real file paths.
+T.webview.getCurrentWebview().onDragDropEvent((ev) => {
+  const t = ev.payload.type;
+  const can = S.view === 'chat' && S.active !== PUBLIC;
+  if (t === 'enter' || t === 'over') {
+    if (can) { $('#drop').hidden = false; $('#dropSub').textContent = `ke ${peerName(S.active)} lewat LAN, terenkripsi`; }
+  } else if (t === 'drop') {
+    $('#drop').hidden = true;
+    if (can) offer(ev.payload.paths);
+    else if (S.active === PUBLIC) toast('Pilih satu orang', 'File dikirim ke satu orang, bukan ke Ruang Umum', 'warn');
+  } else {
+    $('#drop').hidden = true;
+  }
+});
+
+// ---------- views ----------
+function setView(v) {
+  S.view = v;
+  document.querySelectorAll('.nav').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  $('#chatView').hidden = v !== 'chat';
+  $('#transfersView').hidden = v !== 'transfers';
+  $('#settingsView').hidden = v !== 'settings';
+  if (v === 'transfers') renderTransfers();
+  if (v === 'settings') renderSettings();
+  renderContacts();
+}
+document.querySelectorAll('.nav').forEach((b) => (b.onclick = () => (b.dataset.view === 'chat' ? openChat(S.active) : setView(b.dataset.view))));
+
+function renderTransfers() {
+  const list = [...S.transfers.values()].sort((a, b) => b.ts - a.ts);
+  const row = (t) => {
+    const dir = t.direction === 'out' ? 'Ke ' : 'Dari ';
+    return `<div class="xrow" data-tid="${t.id}" style="animation-delay:0s"><div class="meta"><span class="cs">${dir}${esc(peerName(t.peer))} · ${hhmm(t.ts)}</span>${fileCard(t).replace('class="fc', 'style="width:100%;max-width:none;box-shadow:none" class="fc')}</div></div>`;
+  };
+  $('#transfersView').innerHTML = `<h2>Transfer file</h2><p class="lead">File disimpan ke <span class="mono selectable">${esc(S.downloadDir)}</span> · <a href="#" id="openDl">Buka folder</a></p>${list.length ? list.map(row).join('') : '<div class="empty" style="margin-top:80px"><h3>Belum ada transfer</h3><div>Seret file ke jendela chat untuk mengirim.</div></div>'}`;
+  $('#openDl').onclick = (e) => { e.preventDefault(); T.opener.openPath(S.downloadDir).catch(err); };
+}
+$('#transfersView').onclick = transferAction;
+
+function renderSettings() {
+  const me = S.me;
+  $('#settingsView').innerHTML = `<h2>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
+  <div class="form">
+    <div class="row" style="gap:14px;align-items:flex-end">${avatar(me.id, me.name)}
+      <div class="field grow"><label for="fName">Nama tampilan</label><input id="fName" maxlength="48" value="${esc(me.name)}"></div>
+      <div class="field" style="width:150px"><label for="fStatus">Status</label><select id="fStatus">${Object.entries(STATUS_ID).map(([k, v]) => `<option value="${k}"${k === me.status ? ' selected' : ''}>${v}</option>`).join('')}</select></div>
+      <button class="pb pri" id="fSave">Simpan</button></div>
+    <div class="field"><span class="flabel">Folder unduhan</span><div class="row"><input id="fDir" readonly value="${esc(S.downloadDir)}" style="flex:1"><button class="pb sec" id="fDirBtn">Ubah…</button></div></div>
+    <div class="field"><label for="fTheme">Tema</label><select id="fTheme"><option value="system">Ikuti sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select></div>
+    <div class="field"><label for="fIp">Tambah komputer lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
+    <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
+    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">Update otomatis aktif</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
+  </div>`;
+  $('#fTheme').value = S.theme;
+  $('#fTheme').onchange = (e) => { S.theme = e.target.value; localStorage.setItem('theme', S.theme); applyTheme(); };
+  $('#fSave').onclick = async () => {
+    try { S.me = await invoke('set_profile', { name: $('#fName').value, status: $('#fStatus').value }); renderMe(); toast('Tersimpan', 'Profil diperbarui'); renderSettings(); } catch (e) { err(e); }
+  };
+  $('#fDirBtn').onclick = async () => {
+    const d = await T.dialog.open({ directory: true });
+    if (d) { try { await invoke('set_download_dir', { dir: d }); S.downloadDir = d; renderSettings(); } catch (e) { err(e); } }
+  };
+  $('#fIpBtn').onclick = async () => {
+    const b = $('#fIpBtn'); b.disabled = true;
+    try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
+  };
+  $('#fUpd').onclick = () => checkUpdate(true);
+  T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
+}
+
+// ---------- me ----------
+function renderMe() {
+  $('#meBtn').innerHTML = avatar(S.me.id, S.me.name, S.me.status);
+  $('#meBtn').title = `${S.me.name} · ${STATUS_ID[S.me.status]}`;
+}
+$('#meBtn').onclick = (e) => { e.stopPropagation(); $('#statusMenu').hidden = !$('#statusMenu').hidden; };
+document.addEventListener('click', () => ($('#statusMenu').hidden = true));
+$('#statusMenu').onclick = async (e) => {
+  const b = e.target.closest('[data-status]');
+  if (!b) return;
+  try { S.me = await invoke('set_profile', { name: S.me.name, status: b.dataset.status }); renderMe(); } catch (x) { err(x); }
+};
+
+// ---------- updates ----------
+function renderUpdate() {
+  const u = S.upd, el = $('#updateCard');
+  if (!['avail', 'down', 'ready'].includes(u.state)) { el.innerHTML = ''; return; }
+  const sub = u.state === 'down' ? `Mengunduh… ${Math.floor(u.pct)}%` : u.state === 'ready' ? 'Siap dipasang, chat tidak hilang' : (u.notes || 'Versi baru tersedia');
+  el.innerHTML = `<div class="card"><div class="r1" style="gap:10px"><div class="card-ico${u.state === 'down' ? ' float' : ''}">${ICON.down}</div><div class="meta"><span class="ct">${APP_NAME} ${esc(u.version)} tersedia</span><span class="cs">${esc(sub)}</span></div></div>${u.state === 'down' ? `<div class="bar"><i style="width:${u.pct}%"></i></div>` : `<button class="pb pri" id="updBtn">${u.state === 'ready' ? 'Mulai ulang & pasang' : 'Update sekarang'}</button>`}</div>`;
+  const b = $('#updBtn');
+  if (b) b.onclick = u.state === 'ready' ? relaunch : downloadUpdate;
+}
+async function checkUpdate(manual) {
+  try {
+    const up = await T.updater.check();
+    if (up) { S.upd = { state: 'avail', version: up.version, notes: (up.body || '').split('\n')[0].slice(0, 60), obj: up }; renderUpdate(); }
+    else if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
+  } catch (e) { if (manual) toast('Tidak bisa memeriksa update', String(e), 'warn'); }
+}
+async function downloadUpdate() {
+  const u = S.upd;
+  let total = 0, got = 0;
+  S.upd = { ...u, state: 'down', pct: 0 }; renderUpdate();
+  try {
+    await u.obj.download((ev) => {
+      if (ev.event === 'Started') total = ev.data.contentLength || 0;
+      if (ev.event === 'Progress') { got += ev.data.chunkLength; S.upd.pct = total ? got / total * 100 : 50; renderUpdate(); }
+    });
+    S.upd.state = 'ready'; renderUpdate();
+  } catch (e) { S.upd.state = 'avail'; renderUpdate(); err(e); }
+}
+async function relaunch() {
+  $('#restartTitle').textContent = `Memasang ${APP_NAME} ${S.upd.version}…`;
+  $('#restart').hidden = false;
+  try { await S.upd.obj.install(); await T.process.relaunch(); } catch (e) { $('#restart').hidden = true; err(e); }
+}
+
+// ---------- core events ----------
+async function refreshPeers() {
+  const list = await invoke('list_peers');
+  list.forEach((p) => S.peers.set(p.id, p));
+  renderContacts();
+}
+const speedTrack = new Map();
+function onEvent(ev) {
+  switch (ev.type) {
+    case 'peer': {
+      const prev = S.peers.get(ev.id);
+      S.peers.set(ev.id, ev);
+      if (prev && prev.online !== ev.online && !ev.online) S.typing.forEach((m) => m.delete(ev.id));
+      renderContacts();
+      if (S.active === ev.id || S.active === PUBLIC) renderHead();
+      break;
+    }
+    case 'message': {
+      const key = keyOf(ev);
+      const t = S.typing.get(key); if (t) { clearTimeout(t.get(ev.peer)); t.delete(ev.peer); }
+      const visible = key === S.active && S.view === 'chat' && document.hasFocus();
+      if (!visible) S.unread.set(key, (S.unread.get(key) || 0) + 1);
+      addMessage(ev);
+      if (!visible) notify(key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
+      break;
+    }
+    case 'delivered': {
+      for (const l of S.msgs.values()) { const m = l.find((x) => x.id === ev.msgId); if (m) m.delivered = true; }
+      const el = document.querySelector(`[data-mid="${ev.msgId}"] .tm`);
+      if (el) el.textContent = el.textContent.replace('Mengirim…', 'Terkirim');
+      break;
+    }
+    case 'typing': {
+      const key = ev.room === 'public' ? PUBLIC : ev.peer;
+      const map = S.typing.get(key) || new Map();
+      clearTimeout(map.get(ev.peer));
+      if (ev.typing) map.set(ev.peer, setTimeout(() => { map.delete(ev.peer); renderContacts(); if (S.active === key) renderTimeline(); }, 6000));
+      else map.delete(ev.peer);
+      S.typing.set(key, map);
+      renderContacts();
+      if (S.active === key) renderTimeline();
+      break;
+    }
+    case 'transfer': {
+      const prev = S.transfers.get(ev.id);
+      // speed estimate for the progress line
+      if (ev.state === 'active') {
+        const now = performance.now(), s = speedTrack.get(ev.id);
+        if (s && now - s.t > 400) { const bps = (ev.doneBytes - s.b) / ((now - s.t) / 1000); ev.speed = size(Math.max(0, bps)) + '/dtk'; speedTrack.set(ev.id, { t: now, b: ev.doneBytes, speed: ev.speed }); }
+        else if (!s) speedTrack.set(ev.id, { t: now, b: ev.doneBytes });
+        else ev.speed = s.speed;
+      }
+      S.transfers.set(ev.id, ev);
+      $('#xferDot').hidden = ![...S.transfers.values()].some((t) => t.state === 'active' || t.state === 'offered');
+      if (!prev) {
+        if (ev.state === 'offered') {
+          if (!(S.active === ev.peer && S.view === 'chat')) S.unread.set(ev.peer, (S.unread.get(ev.peer) || 0) + 1);
+          toast(`${peerName(ev.peer)} mengirim file`, `${ev.name} · ${size(ev.size)}`, 'info');
+          notify(`${peerName(ev.peer)} ingin mengirim file`, `${ev.name} · ${size(ev.size)}`);
+        }
+        renderContacts();
+        if (S.view === 'chat' && S.active === ev.peer) renderTimeline();
+        if (S.view === 'transfers') renderTransfers();
+        break;
+      }
+      if (prev.state !== ev.state) {
+        if (ev.state === 'done') toast(ev.direction === 'out' ? 'File terkirim' : 'File tersimpan', `${ev.name} · hash cocok`);
+        if (ev.state === 'rejected' && ev.direction === 'out') toast('File ditolak', `${peerName(ev.peer)} menolak ${ev.name}`, 'warn');
+        if (ev.state === 'failed') toast('Transfer gagal', `${ev.name}: ${ev.error || ''}`, 'bad');
+      }
+      patchTransfer(ev);
+      break;
+    }
+    case 'keyChanged':
+      toast('Kunci kontak berubah', `${ev.name} tersambung dengan kunci berbeda dari sebelumnya. Pastikan ini orang yang sama.`, 'warn');
+      break;
+  }
+}
+
+// ---------- start ----------
+(async function init() {
+  if (navigator.userAgent.includes('Mac')) document.body.classList.add('mac');
+  applyTheme();
+  try {
+    S.me = await invoke('get_profile');
+    S.downloadDir = await invoke('download_dir');
+    renderMe();
+    await T.event.listen('core', (e) => onEvent(e.payload));
+    await refreshPeers();
+    (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
+    await openChat(PUBLIC);
+  } catch (e) { err(e); }
+  checkUpdate(false);
+  setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
+})();
