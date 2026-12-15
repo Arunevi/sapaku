@@ -55,7 +55,7 @@ Browser tidak bisa memakai UDP atau TCP mentah, jadi HP tidak bisa ikut jaringan
 Unduh APK terbaru di HP: **https://sapaku.temuhati.site/android** (atau dari rilis GitHub), lalu
 pasang (izinkan "Instal aplikasi tidak dikenal"). Setiap rilis (versi naik di `main`) membangun APK lewat
 `android.yml`, menaruhnya di rilis GitHub, dan mengunggahnya ke server sebagai `/update/Sapaku.apk`.
-Untuk uji, setiap push/PR juga menghasilkan artifact `Sapaku-Android` di tab Actions.
+Untuk uji, setiap PR yang menyentuh aplikasi juga menghasilkan artifact `Sapaku-Android` di tab Actions.
 
 - Proyek Android ada di `app/src-tauri/gen/android` (dibuat `tauri android init`, lalu disesuaikan):
   izin jaringan, *multicast lock* agar penemuan otomatis jalan di Wi-Fi, dan `SapakuPlugin.kt`
