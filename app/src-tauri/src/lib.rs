@@ -6,8 +6,14 @@ use std::path::PathBuf;
 use tauri::{Emitter, Manager, RunEvent};
 use uuid::Uuid;
 
+#[cfg(target_os = "android")]
+mod mobile;
+
 struct AppState {
     node: Node,
+    /// Folder for files picked on a phone: the picker gives bytes, not paths, so they are
+    /// copied here first and then offered like any other file.
+    stage_dir: PathBuf,
 }
 
 type R<T> = Result<T, String>;
@@ -113,25 +119,122 @@ fn set_download_dir(s: tauri::State<'_, AppState>, dir: String) -> R<()> {
     s.node.set_download_dir(PathBuf::from(dir)).map_err(err)
 }
 
+/// Start copying a picked file into the staging folder; returns the path to append to.
+#[tauri::command]
+fn stage_begin(s: tauri::State<'_, AppState>, name: String) -> R<String> {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.');
+    let clean = if clean.is_empty() { "file" } else { clean };
+    let dir = s.stage_dir.join(Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(clean);
+    std::fs::File::create(&path).map_err(err)?;
+    Ok(path.display().to_string())
+}
+
+/// Append one base64 chunk to a staged file (only inside the staging folder).
+#[tauri::command]
+fn stage_append(s: tauri::State<'_, AppState>, path: String, data: String) -> R<()> {
+    use base64::Engine;
+    use std::io::Write;
+    let path = PathBuf::from(path);
+    let dir = s.stage_dir.canonicalize().map_err(err)?;
+    let real = path.canonicalize().map_err(err)?;
+    if !real.starts_with(&dir) {
+        return Err("Lokasi file tidak valid".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(err)?;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&real).map_err(err)?;
+    f.write_all(&bytes).map_err(err)
+}
+
+#[tauri::command]
+fn platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else {
+        "desktop"
+    }
+}
+
+/// Open a received file with the phone's default app.
+#[tauri::command]
+fn open_file(app: tauri::AppHandle, path: String, share: bool) -> R<()> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::open_file(&app, path, share)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, path, share);
+        Err("Hanya untuk ponsel".into())
+    }
+}
+
+/// Colour the phone's status bar area to match the app theme.
+#[tauri::command]
+fn set_bar_theme(app: tauri::AppHandle, dark: bool) {
+    #[cfg(target_os = "android")]
+    mobile::set_theme(&app, dark);
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, dark);
+}
+
+/// Where received files go on a phone: the public Download/Sapaku folder when the system
+/// lets us write there, otherwise the app's own folder (still reachable from a file manager).
+#[cfg(target_os = "android")]
+fn android_downloads(app: &tauri::App, name: &str) -> Option<PathBuf> {
+    let public = PathBuf::from("/storage/emulated/0/Download").join(name);
+    let ok = std::fs::create_dir_all(&public).is_ok() && {
+        let probe = public.join(".sapaku-tulis");
+        let r = std::fs::write(&probe, b"ok").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        r
+    };
+    if ok { Some(public) } else { app.path().download_dir().ok() }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(mobile::init());
+    let app = builder
         .setup(|app| {
             // SAPAKU_DATA_DIR lets a second copy run on the same computer (testing).
             let data_dir = match std::env::var_os("SAPAKU_DATA_DIR") {
                 Some(d) => PathBuf::from(d),
                 None => app.path().app_data_dir()?,
             };
+            let app_name = app.package_info().name.clone();
+            #[cfg(not(target_os = "android"))]
             let downloads = app
                 .path()
                 .download_dir()
                 .unwrap_or_else(|_| data_dir.join("downloads"))
-                .join(app.package_info().name.clone());
+                .join(&app_name);
+            #[cfg(target_os = "android")]
+            let downloads = android_downloads(app, &app_name).unwrap_or_else(|| data_dir.join("downloads"));
+            #[cfg(not(target_os = "android"))]
             let default_name = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "Pengguna".into());
+            #[cfg(target_os = "android")]
+            let default_name = mobile::device_name(app.handle()).unwrap_or_else(|| "Pengguna HP".into());
+            // Staged copies of picked files from an earlier run are no longer needed.
+            let stage_dir = app.path().app_cache_dir().unwrap_or_else(|_| data_dir.join("cache")).join("kirim");
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            std::fs::create_dir_all(&stage_dir)?;
             let opts = NodeOptions::new(data_dir, downloads, default_name);
             let (node, mut rx) = tauri::async_runtime::block_on(Node::start(opts))?;
             let handle = app.handle().clone();
@@ -143,7 +246,7 @@ pub fn run() {
                     }
                 }
             });
-            app.manage(AppState { node });
+            app.manage(AppState { node, stage_dir });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -163,6 +266,11 @@ pub fn run() {
             download_dir,
             set_download_dir,
             local_ips,
+            stage_begin,
+            stage_append,
+            platform,
+            open_file,
+            set_bar_theme,
         ])
         .build(tauri::generate_context!())
         .expect("error while building app");

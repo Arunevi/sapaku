@@ -131,6 +131,57 @@ input::placeholder,textarea::placeholder{color:var(--tx3)}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes float{50%{transform:translateY(-8px)}}
 @keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+/* ---------- phone layout (body.mobile, set on Android) ----------
+   Conversation list full screen with tabs at the bottom; a chat slides over it. */
+body.mobile{font-size:15px;-webkit-tap-highlight-color:transparent}
+.mobile .dragbar,.mobile .logo:not(.big),.mobile .rail-top,.mobile .rail .grow,.mobile #themeBtn,.mobile .hint{display:none}
+.mobile .app{flex-direction:column;height:100%}
+.mobile .rail{order:2;width:100%;height:62px;flex-direction:row;justify-content:space-around;align-items:center;padding:0 12px;gap:0;border-top:1px solid var(--line);background:var(--bg)}
+.mobile .rail .ib{width:56px;height:44px;border-radius:14px}
+.mobile .rail .ib svg{width:23px;height:23px}
+.mobile .me-btn{margin-top:0}
+.mobile .menu{left:auto;right:12px;bottom:70px}
+.mobile .list{width:100%;flex:1;min-height:0;padding:14px 8px 8px}
+.mobile .list-head h1{font-size:26px}
+.mobile .search{height:44px}
+.mobile .search input{font-size:15px}
+.mobile .ci{padding:11px 10px}
+.mobile .ci:hover{background:transparent}
+.mobile .ci.on{background:transparent}.mobile .ci.on::before{display:none}
+.mobile .av{width:46px;height:46px;border-radius:15px}
+.mobile .av.sm{width:30px;height:30px;border-radius:10px}
+.mobile .nm{font-size:15px}.mobile .pv{font-size:13.5px}
+.mobile .pane{display:none;margin:0;border-radius:0;box-shadow:none}
+body.mobile:not(.m-open) .pane:has(#transfersView:not([hidden])),body.mobile:not(.m-open) .pane:has(#settingsView:not([hidden])){display:flex;flex:1;min-height:0}
+body.mobile:not(.m-open) .app:has(#transfersView:not([hidden])) .list,body.mobile:not(.m-open) .app:has(#settingsView:not([hidden])) .list{display:none}
+body.mobile.m-open .pane{display:flex;position:fixed;inset:0;z-index:15;animation:mslide .32s cubic-bezier(.2,.9,.25,1) both}
+.mobile .chat-head{height:62px;padding:0 10px 0 4px;gap:10px}
+.mobile .chat-head .av{width:40px;height:40px;border-radius:13px}
+.mobile .chat-head h2{font-size:16.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mobile .chat-head .meta{min-width:0}
+.mobile .chat-head .sub{white-space:nowrap;overflow:hidden}
+.mobile .back svg{width:24px;height:24px}
+.mobile .timeline{padding:14px 12px 6px}
+.mobile .bub{max-width:84%;font-size:15px}
+.mobile .fc{width:100%;max-width:92%}
+.mobile .btns{flex-wrap:wrap}
+.mobile .composer-wrap{padding:8px 10px 10px}
+.mobile .composer textarea{font-size:16px;max-height:120px}
+.mobile .composer .ib,.mobile .send{width:44px;height:44px}
+.mobile .page{padding:20px 16px 24px}
+.mobile .page h2{font-size:24px}
+.mobile .form{max-width:none}
+.mobile .prof{flex-wrap:wrap}
+.mobile .prof .field{width:auto!important;flex:1 1 140px}
+.mobile .prof .pb{flex:1 1 100%;height:44px}
+.mobile .field input,.mobile .field select{height:46px;font-size:15px}
+.mobile .pb{height:42px}
+.mobile .box{flex-wrap:wrap}
+.mobile .mono{word-break:break-all}
+.mobile .toasts{top:10px;left:10px;right:10px}
+.mobile .toast{width:auto}
+.mobile .empty{padding:0 20px}
+@keyframes mslide{from{transform:translateX(100%)}to{transform:none}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 /* jendela update otomatis */
