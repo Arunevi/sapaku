@@ -1,9 +1,9 @@
-# Membuat installer Windows + macOS (tanpa tanda tangan update) setiap push ke main,
-# atau manual lewat tab Actions > Build > Run workflow. Unduh hasilnya di bagian Artifacts.
+# Membuat installer Windows + macOS (tanpa tanda tangan update) secara manual lewat
+# tab Actions > Build > Run workflow, misalnya untuk mencoba sebuah branch. Unduh hasilnya di
+# bagian Artifacts. Tidak jalan otomatis di main: release.yml sudah membangun keduanya, dan build
+# ganda berebut mesin macOS GitHub yang sering antre.
 name: Build
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:

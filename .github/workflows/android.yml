@@ -1,5 +1,6 @@
-# Membuat APK Android (arm64 + armv7, satu file untuk semua HP) setiap push ke main,
-# setiap PR yang menyentuh aplikasi, atau manual lewat tab Actions > Android > Run workflow.
+# Membuat APK Android (arm64 + armv7, satu file untuk semua HP) di setiap PR yang menyentuh
+# aplikasi, atau manual lewat tab Actions > Android > Run workflow. Di main, release.yml yang
+# memanggil workflow ini, jadi tidak ada build ganda.
 # Unduh hasilnya di bagian Artifacts (Sapaku-Android). Saat rilis, release.yml memakai workflow
 # ini lalu menaruh APK di rilis GitHub dan di https://sapaku.temuhati.site/android
 #
@@ -8,8 +9,6 @@
 # sehingga HP harus menghapus versi lama sebelum memasang versi baru.
 name: Android
 on:
-  push:
-    branches: [main]
   pull_request:
     paths: ["app/**", "crates/**", "Cargo.*", ".github/workflows/android.yml"]
   workflow_dispatch:
