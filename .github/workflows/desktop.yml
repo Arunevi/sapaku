@@ -14,6 +14,10 @@ on:
       mac:
         type: boolean
         default: false
+      ref:
+        description: commit yang dibangun (kosong = commit yang memicu workflow)
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -23,6 +27,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,7 +46,7 @@ jobs:
         with:
           projectPath: app
           tagName: ${{ inputs.tag }}
-          releaseCommitish: ${{ github.sha }}
+          releaseCommitish: ${{ inputs.ref || github.sha }}
           releaseName: Sapaku ${{ inputs.tag }}
           releaseBody: Lihat catatan rilis di bawah.
           releaseDraft: false
