@@ -238,6 +238,36 @@ fn set_bar_theme(app: tauri::AppHandle, dark: bool) {
     let _ = (app, dark);
 }
 
+/// Android: newest APK version on the update server ("" when there is none yet).
+#[tauri::command]
+async fn mobile_latest_version(app: tauri::AppHandle) -> R<String> {
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || mobile::latest_version(&app))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Hanya untuk ponsel".into())
+    }
+}
+
+/// Android: download that version's APK in the browser.
+#[tauri::command]
+fn mobile_open_update(app: tauri::AppHandle, version: String) -> R<()> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::open_update_page(&app, version)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, version);
+        Err("Hanya untuk ponsel".into())
+    }
+}
+
 /// Where received files go on a phone: the public Download/Sapaku folder when the system
 /// lets us write there, otherwise the app's own folder (still reachable from a file manager).
 #[cfg(target_os = "android")]
@@ -355,6 +385,8 @@ pub fn run() {
             platform,
             open_file,
             set_bar_theme,
+            mobile_latest_version,
+            mobile_open_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building app");
