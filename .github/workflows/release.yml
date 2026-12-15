@@ -1,15 +1,43 @@
 # Membuat installer Windows + macOS lalu mengunggah update ke server.
-# Jalankan dengan membuat tag versi, misalnya: git tag v0.2.0 && git push origin v0.2.0
+# Rilis otomatis: setiap kali versi di app/src-tauri/tauri.conf.json naik di branch main,
+# workflow ini membuat tag + rilis GitHub v<versi>, membangun installer, lalu mengunggahnya ke server.
+# Bisa juga dipicu manual dengan tag: git tag v0.2.0 && git push origin v0.2.0
 name: Release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      skip: ${{ steps.v.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(jq -r .version app/src-tauri/tauri.conf.json)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # dari main: lewati kalau rilis versi ini sudah ada (versi tidak berubah)
+          if [ "${{ github.ref_type }}" = branch ] && gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Rilis $TAG sudah ada, dilewati"; echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            # buat tag + rilis sekali di sini, supaya build Windows dan Mac tidak berebut membuatnya
+            gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+              gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "Sapaku $TAG" --notes "Rilis otomatis Sapaku $TAG."
+          fi
+
   build:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -37,15 +65,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
-          tagName: ${{ github.ref_name }}
-          releaseName: Sapaku ${{ github.ref_name }}
+          tagName: ${{ needs.version.outputs.tag }}
+          releaseCommitish: ${{ github.sha }}
+          releaseName: Sapaku ${{ needs.version.outputs.tag }}
           releaseBody: Lihat catatan rilis di bawah.
           releaseDraft: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
 
   publish-update:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,10 +83,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir dist
-          gh release download "${{ github.ref_name }}" -D dist
+          gh release download "${{ needs.version.outputs.tag }}" -D dist
           ls -la dist
       - name: Siapkan latest.json untuk server sendiri
-        run: python3 scripts/rewrite_latest.py dist/latest.json "https://sapaku.temuhati.site/update/${{ github.ref_name }}" > dist/latest.server.json
+        run: python3 scripts/rewrite_latest.py dist/latest.json "https://sapaku.temuhati.site/update/${{ needs.version.outputs.tag }}" > dist/latest.server.json
       - name: Unggah ke server
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -71,9 +100,72 @@ jobs:
           install -m 600 /dev/null ~/deploy_key
           printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
           SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
-          V="${{ github.ref_name }}"
+          V="${{ needs.version.outputs.tag }}"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
           scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new dist/* "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
           # latest.json diganti paling akhir supaya aplikasi tidak melihat update sebelum filenya lengkap
           scp -P "$P" -i ~/deploy_key dist/latest.server.json "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/latest.json.tmp"
           $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/latest.json.tmp' '$DEPLOY_PATH/latest.json'"
+
+  # APK Android: dibangun oleh android.yml, lalu ditaruh di rilis GitHub dan di server
+  # sebagai /update/<versi>/Sapaku-<versi>-android.apk dan /update/Sapaku.apk (selalu terbaru,
+  # tautan pendek https://sapaku.temuhati.site/android).
+  android:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
+  publish-android:
+    needs: [version, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sapaku-Android
+          path: apk
+      - name: Tambahkan ke rilis GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ needs.version.outputs.tag }}" apk/*.apk --clobber -R "${{ github.repository }}"
+      - name: Unggah ke server
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          P="${DEPLOY_PORT:-22}"
+          install -m 600 /dev/null ~/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
+          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          V="${{ needs.version.outputs.tag }}"
+          F=$(ls apk/*.apk | head -1)
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_PATH/$V'"
+          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new "$F" "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/$V/"
+          scp -P "$P" -i ~/deploy_key "$F" "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/Sapaku.apk.tmp"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "mv '$DEPLOY_PATH/Sapaku.apk.tmp' '$DEPLOY_PATH/Sapaku.apk'"
+
+  # Skrip pasang satu baris (Mac: install.sh, Windows: install.ps1) dan landing page selalu
+  # diperbarui di server, juga saat tidak ada versi baru.
+  install-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          P="${DEPLOY_PORT:-22}"
+          install -m 600 /dev/null ~/deploy_key
+          printf '%s\n' "$DEPLOY_KEY" > ~/deploy_key
+          scp -P "$P" -i ~/deploy_key -o StrictHostKeyChecking=accept-new update-server/install.sh update-server/install.ps1 "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
+          # Landing page https://sapaku.temuhati.site/ (diganti sekaligus supaya tidak setengah jadi)
+          SSH="ssh -p $P -i ~/deploy_key -o StrictHostKeyChecking=accept-new"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "rm -rf '$DEPLOY_PATH/site.new' && mkdir -p '$DEPLOY_PATH/site.new'"
+          scp -r -P "$P" -i ~/deploy_key update-server/site/. "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/site.new/"
+          $SSH "$DEPLOY_USER@$DEPLOY_HOST" "rm -rf '$DEPLOY_PATH/site.old'; [ -d '$DEPLOY_PATH/site' ] && mv '$DEPLOY_PATH/site' '$DEPLOY_PATH/site.old'; mv '$DEPLOY_PATH/site.new' '$DEPLOY_PATH/site' && rm -rf '$DEPLOY_PATH/site.old'"

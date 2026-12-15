@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sapaku · Chat dan kirim file di jaringan lokal</title>
+<meta name="description" content="Sapaku: chat dan kirim file antar komputer dan HP di jaringan Wi-Fi/LAN yang sama. Tanpa internet, tanpa akun, terenkripsi.">
+<meta name="theme-color" content="#0F766E">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<style>
+@font-face{font-family:'Plus Jakarta Sans';src:url(/fonts/PlusJakartaSans.woff2) format('woff2');font-weight:400 800;font-display:swap}
+:root{--bg:#F6F7F9;--panel:#fff;--panel2:#EEF1F4;--line:rgba(15,23,42,.08);--tx:#0F172A;--tx2:#475569;--acc:#0D9488;--btn:#0F766E;--btnTx:#fff;--soft:rgba(13,148,136,.1);--sh:0 1px 2px rgba(15,23,42,.05),0 18px 50px rgba(15,23,42,.09);color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0C0E11;--panel:#14171B;--panel2:#1C2026;--line:rgba(255,255,255,.07);--tx:#F1F5F9;--tx2:#A7B1BF;--acc:#2DD4BF;--btn:#2DD4BF;--btnTx:#042F2E;--soft:rgba(45,212,191,.12);--sh:0 1px 2px rgba(0,0,0,.5),0 18px 50px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font-family:'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--tx);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:var(--acc)}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+nav{position:sticky;top:0;z-index:10;backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);background:color-mix(in srgb,var(--bg) 78%,transparent);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:12px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;letter-spacing:-.02em;color:var(--tx);text-decoration:none}
+.logo{width:36px;height:36px;border-radius:12px;background:var(--btn);color:var(--btnTx);display:flex;align-items:center;justify-content:center}
+.logo svg{width:20px;height:20px;stroke-width:2.4}
+nav .grow{flex:1}
+nav .links a{color:var(--tx2);text-decoration:none;font-weight:600;font-size:14.5px;margin-left:22px}
+nav .links a:hover{color:var(--tx)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;height:52px;padding:0 24px;border-radius:16px;border:0;font:700 16px inherit;font-family:inherit;text-decoration:none;cursor:pointer;transition:transform .15s,filter .2s,box-shadow .2s;white-space:nowrap}
+.btn:hover{filter:brightness(1.06);transform:translateY(-1px)}.btn:active{transform:scale(.97)}
+.btn.pri{background:var(--btn);color:var(--btnTx);box-shadow:0 10px 26px -10px var(--btn)}
+.btn.sec{background:var(--panel);color:var(--tx);box-shadow:0 0 0 1px var(--line)}
+.btn.sm{height:40px;padding:0 16px;border-radius:12px;font-size:14px}
+.btn small{font-weight:600;opacity:.75;font-size:13px}
+/* hero */
+.hero{padding:72px 0 40px;position:relative}
+.hero::before{content:'';position:absolute;inset:-200px 0 auto;height:620px;background:radial-gradient(600px 300px at 80% 30%,var(--soft),transparent 70%),radial-gradient(500px 260px at 10% 10%,rgba(245,158,11,.10),transparent 70%);pointer-events:none;z-index:-1}
+.hero .wrap{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:6px 14px 6px 8px;border-radius:999px;background:var(--panel);box-shadow:0 0 0 1px var(--line);font-size:13.5px;font-weight:600;color:var(--tx2)}
+.pill b{background:var(--soft);color:var(--acc);border-radius:999px;padding:2px 9px;font-size:12.5px}
+h1{font-size:clamp(36px,5.2vw,58px);line-height:1.08;letter-spacing:-.035em;margin:20px 0 18px;font-weight:800}
+h1 em{font-style:normal;background:linear-gradient(120deg,var(--acc),#0EA5E9);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:18.5px;color:var(--tx2);margin:0 0 30px;max-width:540px}
+.cta{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.cta-note{font-size:13.5px;color:var(--tx2);margin-top:14px}
+/* app mock */
+.mock{position:relative;border-radius:24px;background:var(--panel);box-shadow:var(--sh),0 0 0 1px var(--line);overflow:hidden;display:grid;grid-template-columns:150px 1fr;height:400px;animation:rise .9s cubic-bezier(.2,.9,.25,1) both .15s}
+.mock .side{background:var(--panel2);padding:18px 12px;display:flex;flex-direction:column;gap:6px}
+.mock .side h4{margin:0 0 8px 6px;font-size:15px}
+.ci{display:flex;gap:9px;align-items:center;padding:8px;border-radius:12px;font-size:12.5px;font-weight:700}
+.ci.on{background:var(--soft)}
+.av{width:30px;height:30px;border-radius:10px;color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;position:relative;flex:none}
+.av i{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:#22C55E;border:2px solid var(--panel2)}
+.chat{display:flex;flex-direction:column;padding:16px 18px;gap:10px;justify-content:flex-end}
+.bub{max-width:80%;padding:9px 13px;border-radius:16px 16px 16px 5px;background:var(--panel2);font-size:13px;line-height:1.5;opacity:0;animation:pop .5s cubic-bezier(.2,.9,.25,1.1) both}
+.bub.me{align-self:flex-end;background:var(--btn);color:var(--btnTx);border-radius:16px 16px 5px 16px}
+.file{align-self:flex-end;width:78%;padding:11px;border-radius:16px;background:var(--panel);box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;gap:8px;opacity:0;animation:pop .5s cubic-bezier(.2,.9,.25,1.1) both 2.1s}
+.file .r{display:flex;gap:10px;align-items:center;font-size:12.5px;font-weight:700}
+.file .fi{width:34px;height:34px;border-radius:10px;background:#FEE2E2;color:#B91C1C;font-size:9.5px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.file small{display:block;font-weight:500;color:var(--tx2);font-size:11.5px}
+.bar{height:5px;border-radius:3px;background:var(--panel2);overflow:hidden}.bar i{display:block;height:100%;background:var(--btn);border-radius:3px;animation:fill 2.4s ease-in-out both 2.5s}
+.typing{display:flex;gap:4px;padding:11px 13px;border-radius:16px 16px 16px 5px;background:var(--panel2);width:max-content;opacity:0;animation:pop .4s both 5.2s}
+.typing span{width:6px;height:6px;border-radius:50%;background:var(--tx2);animation:bounce 1.2s infinite}.typing span:nth-child(2){animation-delay:.15s}.typing span:nth-child(3){animation-delay:.3s}
+.phone{position:absolute;right:0;bottom:-30px;width:150px;height:270px;border-radius:28px;background:var(--panel);box-shadow:var(--sh),0 0 0 6px var(--tx);padding:26px 10px 10px;display:flex;flex-direction:column;gap:7px;animation:float 5s ease-in-out infinite}
+.phone .bub{font-size:10.5px;opacity:1;animation:none;max-width:90%}
+.phone .t{font-size:12px;font-weight:800;margin:0 0 4px 2px}
+.mock-wrap{position:relative;padding-right:70px}
+/* sections */
+section{padding:72px 0}
+.sh{text-align:center;max-width:640px;margin:0 auto 44px}
+.sh h2{font-size:clamp(28px,3.6vw,40px);letter-spacing:-.03em;line-height:1.15;margin:0 0 12px}
+.sh p{color:var(--tx2);margin:0;font-size:17px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.feat{padding:24px;border-radius:22px;background:var(--panel);box-shadow:0 0 0 1px var(--line);transition:transform .25s,box-shadow .25s}
+.feat:hover{transform:translateY(-4px);box-shadow:var(--sh),0 0 0 1px var(--line)}
+.ico{width:46px;height:46px;border-radius:14px;display:flex;align-items:center;justify-content:center;margin-bottom:16px}
+.feat h3{margin:0 0 6px;font-size:18px;letter-spacing:-.01em}
+.feat p{margin:0;color:var(--tx2);font-size:15px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;counter-reset:s}
+.step{padding:26px;border-radius:22px;background:var(--panel);box-shadow:0 0 0 1px var(--line);position:relative}
+.step::before{counter-increment:s;content:counter(s);width:38px;height:38px;border-radius:12px;background:var(--btn);color:var(--btnTx);display:flex;align-items:center;justify-content:center;font-weight:800;margin-bottom:14px}
+.step h3{margin:0 0 6px;font-size:18px}.step p{margin:0;color:var(--tx2);font-size:15px}
+/* downloads */
+.dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.dl>.card{min-width:0}
+.card{padding:26px;border-radius:24px;background:var(--panel);box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;gap:14px;transition:box-shadow .3s,transform .3s}
+.card.mine{box-shadow:0 0 0 2px var(--acc),var(--sh);transform:translateY(-4px)}
+.card .hd{display:flex;align-items:center;gap:12px}
+.card .os{width:48px;height:48px;border-radius:15px;background:var(--panel2);display:flex;align-items:center;justify-content:center}
+.card .os svg{width:26px;height:26px}
+.card h3{margin:0;font-size:20px}.card .sub{color:var(--tx2);font-size:13.5px}
+.card .tag{margin-left:auto;font-size:11.5px;font-weight:800;letter-spacing:.04em;color:var(--acc);background:var(--soft);padding:4px 10px;border-radius:999px;display:none}
+.card.mine .tag{display:inline-block}
+.card ol{margin:0;padding-left:20px;color:var(--tx2);font-size:14.5px}.card ol li{margin:3px 0}
+.card .btn{width:100%}
+.code{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--panel2);font:500 13px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--tx)}
+.code code{flex:1;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+.copy{border:0;background:var(--panel);color:var(--tx);border-radius:10px;height:34px;padding:0 12px;font:700 12.5px inherit;font-family:inherit;cursor:pointer;box-shadow:0 0 0 1px var(--line);flex:none}
+.copy.ok{background:var(--btn);color:var(--btnTx)}
+.muted{color:var(--tx2);font-size:13.5px;margin:0}
+.ver{font-weight:700;color:var(--tx)}
+/* faq */
+.faq{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+details{background:var(--panel);border-radius:18px;box-shadow:0 0 0 1px var(--line);padding:0 22px}
+summary{cursor:pointer;list-style:none;padding:18px 0;font-weight:700;display:flex;align-items:center;gap:12px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:'+';margin-left:auto;font-size:22px;color:var(--acc);transition:transform .25s}
+details[open] summary::after{transform:rotate(45deg)}
+details p{margin:0 0 18px;color:var(--tx2)}
+footer{padding:40px 0 60px;color:var(--tx2);font-size:14px;text-align:center}
+.reveal{opacity:0;transform:translateY(22px);transition:opacity .7s cubic-bezier(.2,.9,.25,1),transform .7s cubic-bezier(.2,.9,.25,1)}
+.reveal.in{opacity:1;transform:none}
+@keyframes rise{from{opacity:0;transform:translateY(30px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.95)}to{opacity:1;transform:none}}
+@keyframes fill{from{width:4%}to{width:100%}}
+@keyframes bounce{0%,70%,100%{transform:translateY(0);opacity:.45}35%{transform:translateY(-4px);opacity:1}}
+@keyframes float{50%{transform:translateY(-10px)}}
+@media (max-width:900px){
+  .hero{padding-top:44px}
+  .hero .wrap{grid-template-columns:1fr;gap:44px}
+  .grid,.steps,.dl{grid-template-columns:1fr}
+  nav .links a:not(.keep){display:none}
+  .mock{grid-template-columns:1fr;height:340px}.mock .side{display:none}
+  .phone{display:none}
+  .mock-wrap{padding-right:10px;margin-bottom:20px}
+  section{padding:52px 0}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.bub,.file,.typing{opacity:1}.reveal{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="#"><span class="logo"><svg viewBox="0 0 24 24"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3"/><path d="M9.5 10.5h5"/></svg></span>Sapaku</a>
+  <span class="grow"></span>
+  <span class="links"><a href="#fitur">Fitur</a><a href="#cara">Cara pakai</a><a href="#tanya">Tanya jawab</a></span>
+  <a class="btn pri sm" href="#unduh">Unduh</a>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div>
+    <span class="pill"><b id="pillVer">Gratis</b>Windows · macOS · Android</span>
+    <h1>Ngobrol dan kirim file di kantor, <em>tanpa internet.</em></h1>
+    <p class="lead">Sapaku menghubungkan komputer dan HP yang ada di Wi-Fi atau LAN yang sama. Buka aplikasinya, rekan kerja langsung muncul. Tanpa akun, tanpa kuota, dan semua pesan terenkripsi.</p>
+    <div class="cta">
+      <a class="btn pri" id="heroBtn" href="#unduh"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span id="heroTxt">Unduh Sapaku</span></a>
+      <a class="btn sec" href="#cara">Lihat cara kerjanya</a>
+    </div>
+    <div class="cta-note" id="heroNote">Tersedia untuk Windows, macOS, dan Android.</div>
+  </div>
+  <div class="mock-wrap" aria-hidden="true">
+    <div class="mock">
+      <div class="side">
+        <h4>Pesan</h4>
+        <div class="ci"><span class="av" style="background:linear-gradient(135deg,#F59E0B,#B45309)">📣</span>Ruang Umum</div>
+        <div class="ci on"><span class="av" style="background:#14B8A6">RK<i></i></span>Rina</div>
+        <div class="ci"><span class="av" style="background:#8B5CF6">BS<i></i></span>Budi</div>
+        <div class="ci"><span class="av" style="background:#3B82F6">AD<i></i></span>Adi</div>
+      </div>
+      <div class="chat">
+        <div class="bub" style="animation-delay:.6s">Halo, laporan bulanan sudah siap? 📊</div>
+        <div class="bub me" style="animation-delay:1.4s">Sudah, saya kirim sekarang ya</div>
+        <div class="file"><div class="r"><span class="fi">PDF</span><span>Laporan-November.pdf<small>24 MB · lewat Wi-Fi kantor</small></span></div><div class="bar"><i></i></div></div>
+        <div class="bub" style="animation-delay:4.6s">Cepat banget, makasih! 🙌</div>
+        <div class="typing"><span></span><span></span><span></span></div>
+      </div>
+    </div>
+    <div class="phone"><div class="t">Ruang Umum</div><div class="bub">Rapat jam 2 di ruang meeting ya</div><div class="bub me">Siap 👍</div><div class="bub">Snack sudah datang 🍩</div></div>
+  </div>
+</div></header>
+
+<section id="fitur"><div class="wrap">
+  <div class="sh reveal"><h2>Semua yang dibutuhkan tim, tanpa ribet</h2><p>Dibuat untuk kantor, sekolah, toko, dan rumah: tempat orang-orang berbagi satu jaringan.</p></div>
+  <div class="grid">
+    <div class="feat reveal"><div class="ico" style="background:rgba(13,148,136,.12);color:#0D9488"><svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a14.5 14.5 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1"/></svg></div><h3>Tanpa internet</h3><p>Cukup terhubung ke Wi-Fi atau kabel LAN yang sama. Tetap jalan walau internet mati.</p></div>
+    <div class="feat reveal"><div class="ico" style="background:rgba(59,130,246,.12);color:#3B82F6"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div><h3>Saling menemukan otomatis</h3><p>Buka Sapaku dan rekan yang sedang online langsung muncul. Tidak perlu ketik alamat IP.</p></div>
+    <div class="feat reveal"><div class="ico" style="background:rgba(139,92,246,.12);color:#8B5CF6"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Terenkripsi</h3><p>Setiap percakapan dan file dikunci dari ujung ke ujung. Tidak ada server yang menyimpan pesan Anda.</p></div>
+    <div class="feat reveal"><div class="ico" style="background:rgba(245,158,11,.14);color:#D97706"><svg viewBox="0 0 24 24"><path d="M7 4v14M3 14l4 4 4-4M17 20V6M13 10l4-4 4 4"/></svg></div><h3>Kirim file besar, cepat</h3><p>Video, desain, arsip ZIP berukuran gigabyte. Dikirim langsung antar perangkat, secepat jaringan Anda.</p></div>
+    <div class="feat reveal"><div class="ico" style="background:rgba(236,72,153,.12);color:#DB2777"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 8v8l9 4V4L8 8"/></svg></div><h3>Ruang Umum</h3><p>Satu pesan untuk semua orang yang online. Pas untuk pengumuman cepat di kantor.</p></div>
+    <div class="feat reveal"><div class="ico" style="background:rgba(16,185,129,.12);color:#059669"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></div><h3>Selalu terbaru</h3><p>Di Windows dan Mac, versi baru terpasang dengan satu klik. Riwayat chat tetap aman.</p></div>
+  </div>
+</div></section>
+
+<section id="cara"><div class="wrap">
+  <div class="sh reveal"><h2>Mulai dalam satu menit</h2><p>Tidak ada pendaftaran. Tidak ada pengaturan server.</p></div>
+  <div class="steps">
+    <div class="step reveal"><h3>Pasang Sapaku</h3><p>Unduh untuk komputer atau HP Anda di bawah, lalu pasang seperti aplikasi biasa.</p></div>
+    <div class="step reveal"><h3>Sambung ke jaringan yang sama</h3><p>Pastikan semua perangkat ada di Wi-Fi atau LAN yang sama, misalnya Wi-Fi kantor.</p></div>
+    <div class="step reveal"><h3>Mulai ngobrol</h3><p>Rekan yang online langsung terlihat. Pilih nama, ketik pesan, atau seret file ke jendela chat.</p></div>
+  </div>
+</div></section>
+
+<section id="unduh"><div class="wrap">
+  <div class="sh reveal"><h2>Unduh Sapaku</h2><p>Gratis untuk semua perangkat. <span id="verLine"></span></p></div>
+  <div class="dl">
+    <div class="card reveal" data-os="windows">
+      <div class="hd"><span class="os"><svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zM12.5 4.2 21 3v8.5h-8.5zM3 12.5h7.5v7L3 18.5zM12.5 12.5H21V21l-8.5-1.2z"/></svg></span><div><h3>Windows</h3><div class="sub">Windows 10 dan 11</div></div><span class="tag">UNTUK ANDA</span></div>
+      <a class="btn pri" id="winBtn" href="#unduh"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Unduh untuk Windows</a>
+      <ol><li>Buka file yang terunduh.</li><li>Jika muncul "Windows protected your PC", klik <b>More info</b> lalu <b>Run anyway</b>.</li></ol>
+      <p class="muted">Atau tanpa peringatan, jalankan di PowerShell:</p>
+      <div class="code"><code>irm https://sapaku.temuhati.site/update/install.ps1 | iex</code><button class="copy">Salin</button></div>
+    </div>
+    <div class="card reveal" data-os="mac">
+      <div class="hd"><span class="os"><svg viewBox="0 0 24 24"><path d="M16.5 3c.2 1.4-.4 2.7-1.2 3.6-.8.9-2 1.5-3.1 1.4-.2-1.3.5-2.7 1.2-3.5.8-.9 2.1-1.5 3.1-1.5zM20 16.6c-.5 1.2-.8 1.7-1.5 2.8-1 1.5-2.3 3.3-4 3.3-1.5 0-1.9-1-3.9-1s-2.5 1-4 1c-1.7 0-2.9-1.6-3.9-3.1C0 15.4-.3 10.5 1.4 8c1.1-1.7 2.9-2.7 4.6-2.7s2.8 1 4.2 1 2.3-1 4.3-1c1.5 0 3.2.8 4.3 2.3-3.8 2.1-3.2 7.5 1.2 9z" transform="scale(.92) translate(1.4 0)"/></svg></span><div><h3>macOS</h3><div class="sub">Mac Apple Silicon dan Intel</div></div><span class="tag">UNTUK ANDA</span></div>
+      <p class="muted" style="margin-top:2px">Buka aplikasi <b>Terminal</b>, tempel perintah ini, lalu tekan Enter:</p>
+      <div class="code"><code>curl -fsSL https://sapaku.temuhati.site/update/install.sh | sh</code><button class="copy">Salin</button></div>
+      <ol><li>Sapaku terpasang di folder Applications.</li><li>Cara ini menghindari peringatan "Apple could not verify".</li></ol>
+    </div>
+    <div class="card reveal" data-os="android">
+      <div class="hd"><span class="os"><svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 18.5h3"/></svg></span><div><h3>Android</h3><div class="sub">Android 7 ke atas</div></div><span class="tag">UNTUK ANDA</span></div>
+      <a class="btn pri" href="/android"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Unduh APK</a>
+      <ol><li>Buka file <b>Sapaku.apk</b> yang terunduh.</li><li>Izinkan "Instal aplikasi tidak dikenal" bila diminta.</li><li>Untuk update, unduh dan pasang lagi. Chat tidak hilang.</li></ol>
+    </div>
+  </div>
+</div></section>
+
+<section id="tanya"><div class="wrap">
+  <div class="sh reveal"><h2>Tanya jawab</h2></div>
+  <div class="faq">
+    <details class="reveal"><summary>Apakah butuh internet atau kuota?</summary><p>Tidak. Sapaku berjalan sepenuhnya di jaringan lokal. Internet hanya dipakai untuk mengunduh aplikasi dan memeriksa versi baru.</p></details>
+    <details class="reveal"><summary>Rekan saya tidak muncul, kenapa?</summary><p>Pastikan kalian terhubung ke Wi-Fi atau LAN yang sama. Beberapa Wi-Fi tamu memisahkan perangkat satu sama lain. Di Windows, izinkan Sapaku saat muncul pertanyaan firewall. Anda juga bisa menambahkan rekan lewat alamat IP di menu Pengaturan.</p></details>
+    <details class="reveal"><summary>Di mana pesan saya disimpan?</summary><p>Hanya di perangkat Anda dan perangkat lawan bicara. Tidak ada server pusat yang menyimpan atau bisa membaca pesan.</p></details>
+    <details class="reveal"><summary>Bisa kirim file sebesar apa?</summary><p>Tidak ada batas khusus. File dikirim langsung antar perangkat dan dicek keutuhannya setelah sampai.</p></details>
+    <details class="reveal"><summary>Ada versi iPhone?</summary><p>Belum. Saat ini Sapaku tersedia untuk Windows, macOS, dan Android.</p></details>
+  </div>
+</div></section>
+
+<footer>Sapaku · chat dan kirim file di jaringan lokal · <span id="footVer"></span></footer>
+
+<script>
+(function () {
+  var ua = navigator.userAgent, plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var os = /Android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/i.test(ua) ? 'ios' : /Mac/i.test(plat) || /Mac OS X/.test(ua) ? 'mac' : /Win/i.test(plat) || /Windows/.test(ua) ? 'windows' : '';
+  var heroBtn = document.getElementById('heroBtn'), heroTxt = document.getElementById('heroTxt'), heroNote = document.getElementById('heroNote');
+  var card = os && document.querySelector('.card[data-os="' + os + '"]');
+  if (card) {
+    card.classList.add('mine');
+    card.parentNode.insertBefore(card, card.parentNode.firstChild);
+  }
+  if (os === 'android') { heroBtn.href = '/android'; heroTxt.textContent = 'Unduh untuk Android'; heroNote.textContent = 'File APK, langsung dari server Sapaku.'; }
+  else if (os === 'windows') { heroTxt.textContent = 'Unduh untuk Windows'; }
+  else if (os === 'mac') { heroTxt.textContent = 'Pasang di Mac'; heroNote.textContent = 'Satu perintah di Terminal, tanpa peringatan keamanan.'; }
+  else if (os === 'ios') { heroNote.textContent = 'Versi iPhone belum tersedia. Buka halaman ini di komputer atau HP Android.'; }
+
+  // Version and the Windows installer link come from the update server's latest.json.
+  fetch('/update/latest.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+    if (!j) return;
+    var v = 'v' + j.version;
+    document.getElementById('pillVer').textContent = v;
+    document.getElementById('verLine').innerHTML = 'Versi terbaru: <span class="ver">' + v + '</span>';
+    document.getElementById('footVer').textContent = 'versi ' + j.version;
+    var p = j.platforms || {}, w = (p['windows-x86_64-nsis'] || p['windows-x86_64'] || {}).url;
+    if (w && /\.exe$/i.test(w)) {
+      document.getElementById('winBtn').href = w;
+      if (os === 'windows') heroBtn.href = w;
+    }
+  }).catch(function () {});
+
+  document.querySelectorAll('.copy').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = b.previousElementSibling.textContent;
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
+        b.textContent = 'Tersalin'; b.classList.add('ok');
+        setTimeout(function () { b.textContent = 'Salin'; b.classList.remove('ok'); }, 1800);
+      }).catch(function () {
+        var r = document.createRange(); r.selectNodeContents(b.previousElementSibling);
+        var s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      });
+    });
+  });
+
+  var io = 'IntersectionObserver' in window && new IntersectionObserver(function (es) {
+    es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+  }, { threshold: .12 });
+  document.querySelectorAll('.reveal').forEach(function (el, i) {
+    el.style.transitionDelay = (i % 3) * 80 + 'ms';
+    if (io) io.observe(el); else el.classList.add('in');
+  });
+})();
+</script>
+</body>
+</html>

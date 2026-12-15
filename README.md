@@ -50,6 +50,26 @@ cargo run -p sapaku_web --example demo
 
 Browser tidak bisa memakai UDP atau TCP mentah, jadi HP tidak bisa ikut jaringan Sapaku sendiri. Aplikasi desktop menjalankan satu node `chat_core` untuk setiap HP (identitas, riwayat, dan file disimpan di `<data>/web/guests/<id>/`). Halaman di HP mengendalikan node itu lewat WebSocket, mengunggah file yang mau dikirim lewat `POST /api/upload/<peer>`, dan mengunduh file yang diterima lewat `GET /api/file/<id>`. Kode QR berisi kode sekali pakai; setelah masuk, HP memegang cookie rahasia. Server hanya menerima alamat jaringan lokal. HP yang menutup halaman terlihat "Pergi" setelah 1 menit dan offline setelah 10 menit.
 
+## Android
+
+Unduh APK terbaru di HP: **https://sapaku.temuhati.site/android** (atau dari rilis GitHub), lalu
+pasang (izinkan "Instal aplikasi tidak dikenal"). Setiap rilis (versi naik di `main`) membangun APK lewat
+`android.yml`, menaruhnya di rilis GitHub, dan mengunggahnya ke server sebagai `/update/Sapaku.apk`.
+Untuk uji, setiap push/PR juga menghasilkan artifact `Sapaku-Android` di tab Actions.
+
+- Proyek Android ada di `app/src-tauri/gen/android` (dibuat `tauri android init`, lalu disesuaikan):
+  izin jaringan, *multicast lock* agar penemuan otomatis jalan di Wi-Fi, dan `SapakuPlugin.kt`
+  untuk membuka/membagikan file yang diterima.
+- File yang diterima disimpan di `Download/Sapaku`.
+- Tampilan HP: daftar percakapan penuh layar dengan tab di bawah, chat terbuka di atasnya,
+  tombol Kembali Android menutup chat.
+- APK tidak ikut update otomatis; pasang APK versi baru di atas yang lama.
+- Tanda tangan APK: isi secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`. Tanpa secret, APK memakai kunci sementara dan versi lama harus dihapus
+  dulu sebelum memasang versi baru.
+- Build lokal: `cd app && npx tauri android build --apk --target aarch64` (butuh Android SDK + NDK,
+  `ANDROID_HOME` dan `NDK_HOME`).
+
 ## Firewall
 
 Izinkan Sapaku saat Windows/macOS bertanya pertama kali. Yang dipakai: UDP 47700 (penemuan), TCP 47701 (chat dan file), dan TCP 47710 (Sapaku Web untuk HP). Jika port 47701 terpakai, Sapaku otomatis memakai port lain.
@@ -75,7 +95,7 @@ Persiapan sekali saja:
 Setiap rilis:
 
 1. Naikkan `version` di `app/src-tauri/tauri.conf.json` (misalnya `0.2.0`).
-2. `git tag v0.2.0 && git push origin v0.2.0`
+2. Commit dan push ke main. Tag `v0.2.0` dan rilisnya dibuat otomatis (Anda tidak perlu membuat tag).
 3. GitHub Actions membuat installer Windows (`.exe`) dan macOS (`.dmg`, universal), lalu mengunggahnya ke server Coolify (`sapaku.temuhati.site/update/v0.2.0/`) dan memperbarui `latest.json`. Aplikasi yang sedang dipakai akan menampilkan tombol **Update sekarang**.
 
 Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekeeper) menampilkan peringatan saat instalasi pertama. Di macOS, klik kanan aplikasi > Open. Update berikutnya tetap berjalan.
@@ -83,3 +103,12 @@ Catatan: tanpa sertifikat code signing, Windows (SmartScreen) dan macOS (Gatekee
 ## Lisensi font
 
 Plus Jakarta Sans, SIL Open Font License 1.1 (`app/ui/fonts/OFL.txt`).
+
+## Pasang tanpa peringatan keamanan (gratis)
+
+Installer belum ditandatangani sertifikat berbayar (Apple Developer / code signing Windows), jadi file yang diunduh lewat browser memunculkan peringatan. Pasang lewat perintah ini supaya tidak muncul:
+
+- **macOS** (Terminal): `curl -fsSL https://sapaku.temuhati.site/update/install.sh | sh`
+- **Windows** (PowerShell): `irm https://sapaku.temuhati.site/update/install.ps1 | iex`
+
+Keduanya selalu memasang versi terbaru dari server update. Setelah terpasang, update berikutnya lewat tombol di aplikasi.

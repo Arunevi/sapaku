@@ -2367,8 +2367,9 @@ dependencies = [
 
 [[package]]
 name = "lanchat-app"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
+ "base64 0.23.1",
  "chat_core",
  "sapaku_web",
  "serde",
