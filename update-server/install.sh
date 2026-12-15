@@ -14,7 +14,8 @@ URL=$(printf '%s' "$JSON" | tr ',' '\n' | sed -n 's/.*"url"[[:space:]]*:[[:space
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-echo "→ Mengunduh Sapaku $VER…"
+# Selalu pakai ${VER}: bash 3.2 bawaan Mac menganggap byte "…" bagian dari nama variabel.
+echo "→ Mengunduh Sapaku ${VER:-terbaru}…"
 curl -fL --progress-bar "$URL" -o "$TMP/sapaku.tar.gz"
 tar -xzf "$TMP/sapaku.tar.gz" -C "$TMP"
 [ -d "$TMP/Sapaku.app" ] || { echo "Isi unduhan tidak sesuai."; exit 1; }
@@ -29,5 +30,5 @@ else
   sudo rm -rf "$APP"; sudo mv "$TMP/Sapaku.app" "$APP"
   sudo xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 fi
-echo "✓ Sapaku $VER terpasang. Membuka…"
+echo "✓ Sapaku ${VER:-terbaru} terpasang. Membuka…"
 open "$APP"
