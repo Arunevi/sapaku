@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 struct AppState {
     node: Node,
+    /// Sapaku Web for phones without the app (desktop only).
+    web: Option<sapaku_web::WebHost>,
 }
 
 type R<T> = Result<T, String>;
@@ -27,7 +29,46 @@ fn get_profile(s: tauri::State<'_, AppState>) -> Profile {
 
 #[tauri::command]
 async fn set_profile(s: tauri::State<'_, AppState>, name: String, status: Status) -> R<Profile> {
-    s.node.set_profile(name, status).await.map_err(|e| format!("{e:#}"))
+    let p = s.node.set_profile(name, status).await.map_err(|e| format!("{e:#}"))?;
+    if let Some(w) = &s.web {
+        w.set_host_name(&p.name);
+    }
+    Ok(p)
+}
+
+fn web(s: &AppState) -> R<&sapaku_web::WebHost> {
+    s.web.as_ref().ok_or_else(|| "Sapaku Web tidak tersedia di perangkat ini".to_string())
+}
+
+#[tauri::command]
+async fn web_status(s: tauri::State<'_, AppState>) -> R<sapaku_web::WebStatus> {
+    Ok(web(&s)?.status().await)
+}
+
+#[tauri::command]
+async fn web_set_enabled(s: tauri::State<'_, AppState>, enabled: bool) -> R<sapaku_web::WebStatus> {
+    let w = web(&s)?;
+    w.set_enabled(enabled).await.map_err(|e| format!("{e:#}"))?;
+    Ok(w.status().await)
+}
+
+#[tauri::command]
+async fn web_new_code(s: tauri::State<'_, AppState>) -> R<sapaku_web::WebStatus> {
+    let w = web(&s)?;
+    w.rotate_code();
+    Ok(w.status().await)
+}
+
+#[tauri::command]
+async fn web_remove_guest(s: tauri::State<'_, AppState>, id: String) -> R<sapaku_web::WebStatus> {
+    let w = web(&s)?;
+    w.remove_guest(parse_id(&id)?).await.map_err(|e| format!("{e:#}"))?;
+    Ok(w.status().await)
+}
+
+#[tauri::command]
+fn qr_svg(text: String) -> R<String> {
+    sapaku_web::qr_svg(&text).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -132,6 +173,7 @@ pub fn run() {
                 .unwrap_or_else(|_| data_dir.join("downloads"))
                 .join(app.package_info().name.clone());
             let default_name = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "Pengguna".into());
+            let web_dir = data_dir.join("web");
             let opts = NodeOptions::new(data_dir, downloads, default_name);
             let (node, mut rx) = tauri::async_runtime::block_on(Node::start(opts))?;
             let handle = app.handle().clone();
@@ -143,7 +185,23 @@ pub fn run() {
                     }
                 }
             });
-            app.manage(AppState { node });
+            #[cfg(desktop)]
+            let web = {
+                let opts = sapaku_web::WebOptions { data_dir: web_dir, port: sapaku_web::DEFAULT_PORT, host_name: node.profile().name, discovery: true };
+                match tauri::async_runtime::block_on(sapaku_web::WebHost::start(opts)) {
+                    Ok(w) => Some(w),
+                    Err(e) => {
+                        tracing::warn!("Sapaku Web: {e:#}");
+                        None
+                    }
+                }
+            };
+            #[cfg(not(desktop))]
+            let web = {
+                let _ = web_dir;
+                None
+            };
+            app.manage(AppState { node, web });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -163,14 +221,26 @@ pub fn run() {
             download_dir,
             set_download_dir,
             local_ips,
+            web_status,
+            web_set_enabled,
+            web_new_code,
+            web_remove_guest,
+            qr_svg,
         ])
         .build(tauri::generate_context!())
         .expect("error while building app");
 
     app.run(|handle, event| {
         if let RunEvent::ExitRequested { .. } = event {
-            let node = handle.state::<AppState>().node.clone();
-            tauri::async_runtime::block_on(node.shutdown());
+            let state = handle.state::<AppState>();
+            let node = state.node.clone();
+            let web = state.web.clone();
+            tauri::async_runtime::block_on(async move {
+                if let Some(w) = web {
+                    w.shutdown().await;
+                }
+                node.shutdown().await;
+            });
         }
     });
 }

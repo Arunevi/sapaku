@@ -173,6 +173,9 @@ struct Inner {
     dialing: Mutex<std::collections::HashSet<Uuid>>,
     /// Last unicast beacon reply per peer (rate limit).
     replied: Mutex<HashMap<Uuid, Instant>>,
+    /// Background loops and connection readers, aborted by [`Node::stop`].
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    stopped: AtomicBool,
 }
 
 /// Cheap to clone handle to the running node.
@@ -304,10 +307,12 @@ impl Node {
                 udp: OnceLock::new(),
                 dialing: Mutex::new(Default::default()),
                 replied: Mutex::new(HashMap::new()),
+                tasks: Mutex::new(Vec::new()),
+                stopped: AtomicBool::new(false),
             }),
         };
         let n = node.clone();
-        tokio::spawn(async move {
+        node.bg(async move {
             loop {
                 match listener.accept().await {
                     Ok((s, addr)) => {
@@ -331,7 +336,7 @@ impl Node {
             }
         }
         let n = node.clone();
-        tokio::spawn(async move {
+        node.bg(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 n.sweep();
@@ -340,7 +345,7 @@ impl Node {
         // Reconnect to contacts we've talked to before, even if broadcast/multicast is blocked
         // (common with Windows firewall on "Public" networks or Wi-Fi client isolation of multicast).
         let n = node.clone();
-        tokio::spawn(async move {
+        node.bg(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             loop {
                 n.reconnect_known();
@@ -348,6 +353,31 @@ impl Node {
             }
         });
         Ok((node, rx))
+    }
+
+    /// Spawn a task that [`Node::stop`] aborts.
+    fn bg(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+        let h = tokio::spawn(fut);
+        let mut tasks = lock(&self.inner.tasks);
+        tasks.retain(|t| !t.is_finished());
+        if self.inner.stopped.load(Ordering::Relaxed) {
+            h.abort();
+        } else {
+            tasks.push(h.abort_handle());
+        }
+    }
+
+    /// Say goodbye and stop every background task and connection, freeing the ports.
+    /// The identity and history stay on disk; [`Node::start`] with the same data dir resumes.
+    pub async fn stop(&self) {
+        self.shutdown().await;
+        self.inner.stopped.store(true, Ordering::Relaxed);
+        for t in lock(&self.inner.tasks).drain(..) {
+            t.abort();
+        }
+        for t in lock(&self.inner.transfers).values() {
+            t.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     fn emit(&self, e: Event) {
@@ -477,7 +507,7 @@ impl Node {
 
         let n = self.clone();
         let tx = sock.clone();
-        tokio::spawn(async move {
+        self.bg(async move {
             let mut joined: std::collections::HashSet<Ipv4Addr> = Default::default();
             loop {
                 n.announce(&tx, &mut joined, port).await;
@@ -488,7 +518,7 @@ impl Node {
             }
         });
         let n = self.clone();
-        tokio::spawn(async move {
+        self.bg(async move {
             let mut buf = vec![0u8; 2048];
             loop {
                 let Ok((len, src)) = sock.recv_from(&mut buf).await else {
@@ -688,7 +718,7 @@ impl Node {
             p.conn_gen = Some(generation);
         });
         let n = self.clone();
-        tokio::spawn(async move { n.read_loop(id, generation, reader, writer).await });
+        self.bg(async move { n.read_loop(id, generation, reader, writer).await });
         Ok(id)
     }
 
