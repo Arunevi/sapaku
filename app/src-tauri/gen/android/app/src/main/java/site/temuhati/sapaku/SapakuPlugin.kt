@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -15,6 +16,19 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+
+// latest.json (tanpa cache) berisi versi rilis terbaru; APK tiap versi ada di
+// /update/v<versi>/Sapaku-<versi>-android.apk.
+private const val UPDATE_BASE = "https://sapaku.temuhati.site/update"
+private fun apkUrl(v: String) = "$UPDATE_BASE/v$v/Sapaku-$v-android.apk"
+
+@InvokeArg
+class UpdateArgs {
+  lateinit var version: String
+}
 
 @InvokeArg
 class OpenFileArgs {
@@ -78,6 +92,60 @@ class SapakuPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.reject("Tidak ada aplikasi untuk membuka file ini")
     } catch (e: Exception) {
       invoke.reject(e.message ?: "Gagal membuka file")
+    }
+  }
+
+  // Newest released version whose APK is already on the server (off the main thread).
+  // Desktop files can be published before the APK, so the APK itself is checked too.
+  @Command
+  fun latestVersion(invoke: Invoke) {
+    Thread {
+      try {
+        val c = URL("$UPDATE_BASE/latest.json?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        c.useCaches = false
+        val ret = JSObject()
+        try {
+          if (c.responseCode != 200) throw Exception("server menjawab ${c.responseCode}")
+          val body = c.inputStream.bufferedReader().use { it.readText() }
+          val v = JSONObject(body).optString("version", "").trim().removePrefix("v")
+          if (v.isNotEmpty() && v.all { it.isDigit() || it == '.' }) {
+            val h = URL(apkUrl(v)).openConnection() as HttpURLConnection
+            h.requestMethod = "HEAD"
+            h.connectTimeout = 8000
+            h.readTimeout = 8000
+            h.useCaches = false
+            try {
+              if (h.responseCode == 200) ret.put("version", v)
+            } finally {
+              h.disconnect()
+            }
+          }
+        } finally {
+          c.disconnect()
+        }
+        invoke.resolve(ret)
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "Tidak bisa menghubungi server update")
+      }
+    }.start()
+  }
+
+  // Open the APK download in the browser; Android then offers to install it over this version.
+  @Command
+  fun openUpdatePage(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(UpdateArgs::class.java)
+      if (!args.version.all { it.isDigit() || it == '.' }) throw IllegalArgumentException("versi tidak dikenal")
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl(args.version)))
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      activity.startActivity(intent)
+      invoke.resolve()
+    } catch (e: ActivityNotFoundException) {
+      invoke.reject("Tidak ada browser untuk mengunduh update")
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "Gagal membuka unduhan update")
     }
   }
 }

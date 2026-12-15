@@ -475,7 +475,7 @@ function renderSettings() {
     <div class="field"><label for="fIp">Tambah perangkat lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
-    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Perbarui dengan memasang APK versi terbaru' : 'Update otomatis dari sapaku.temuhati.site'}</span></div>${MOBILE ? '' : '<button class="pb sec" id="fUpd">Periksa update</button>'}</div>
+    <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
   </div>`;
   const savePhoto = async (jpeg) => {
     try { S.me = await invoke('set_photo', { jpeg }); renderMe(); renderContacts(); renderSettings(); toast('Tersimpan', jpeg ? 'Foto profil diperbarui' : 'Foto profil dihapus'); } catch (e) { err(e); }
@@ -495,7 +495,7 @@ function renderSettings() {
     const b = $('#fIpBtn'); b.disabled = true;
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
-  if (!MOBILE) $('#fUpd').onclick = () => checkUpdate(true);
+  $('#fUpd').onclick = () => checkUpdate(true);
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
@@ -629,11 +629,36 @@ function renderUpdate() {
   const sub = u.state === 'down' ? `Mengunduh… ${Math.floor(u.pct)}%` : u.state === 'ready' ? 'Siap dipasang, chat tidak hilang' : (u.notes || 'Versi baru tersedia');
   el.innerHTML = `<div class="card"><div class="r1" style="gap:10px"><div class="card-ico${u.state === 'down' ? ' float' : ''}">${ICON.down}</div><div class="meta"><span class="ct">${APP_NAME} ${esc(u.version)} tersedia</span><span class="cs">${esc(sub)}</span></div></div>${u.state === 'down' ? `<div class="bar"><i style="width:${u.pct}%"></i></div>` : `<button class="pb pri" id="updBtn">${u.state === 'ready' ? 'Mulai ulang & pasang' : 'Update sekarang'}</button>`}</div>`;
   const b = $('#updBtn');
-  if (b) b.onclick = u.state === 'ready' ? relaunch : downloadUpdate;
+  if (b) b.onclick = u.mobile ? openApkPage : u.state === 'ready' ? relaunch : downloadUpdate;
+}
+// "0.1.10" > "0.1.9"
+function newerVersion(a, b) {
+  const pa = String(a).split(/[.-]/).map((x) => parseInt(x, 10) || 0), pb = String(b).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
+  return false;
+}
+// Android: tidak ada update otomatis di dalam aplikasi. Versi terbaru dibaca dari server,
+// lalu APK diunduh lewat browser dan dipasang menimpa versi ini (chat tetap ada).
+async function checkMobileUpdate(manual) {
+  lastCheck = Date.now();
+  try {
+    const [latest, current] = await Promise.all([invoke('mobile_latest_version'), T.app.getVersion()]);
+    if (latest && newerVersion(latest, current)) {
+      S.upd = { state: 'avail', version: latest, current, notes: 'Unduh APK lalu pasang, chat tetap aman', mobile: true };
+      renderUpdate();
+      if (manual || shownFor !== latest) showUpdateModal();
+    } else if (manual) toast('Sudah versi terbaru', `${APP_NAME} ${current} tidak perlu diperbarui`);
+  } catch (e) {
+    if (manual) toast('Tidak bisa memeriksa update', 'Periksa koneksi internet, lalu coba lagi.', 'warn');
+  }
+}
+async function openApkPage() {
+  try { await invoke('mobile_open_update', { version: S.upd.version }); hideUpdateModal(); } catch (e) { err(e); }
 }
 let lastCheck = 0, shownFor = '';
 async function checkUpdate(manual) {
-  if (MOBILE || !T.updater) return;
+  if (MOBILE) return checkMobileUpdate(manual);
+  if (!T.updater) return;
   lastCheck = Date.now();
   try {
     const up = await T.updater.check();
@@ -663,10 +688,10 @@ function showUpdateModal() {
   shownFor = u.version;
   $('#updTitle').textContent = `${APP_NAME} ${u.version} sudah siap`;
   $('#updVer').textContent = u.current ? `Anda memakai versi ${u.current}. Chat dan file Anda tetap aman.` : 'Chat dan file Anda tetap aman.';
-  $('#updNotes').textContent = u.notes && !/^lihat catatan rilis/i.test(u.notes) ? u.notes : '';
+  $('#updNotes').textContent = u.mobile ? 'Ketuk Unduh, buka file APK yang terunduh, lalu pilih Perbarui. Kalau diminta, izinkan browser memasang aplikasi.' : u.notes && !/^lihat catatan rilis/i.test(u.notes) ? u.notes : '';
   $('#updBar').hidden = true;
   $('#updNow').disabled = false; $('#updLater').disabled = false;
-  $('#updNow').textContent = 'Update sekarang';
+  $('#updNow').textContent = u.mobile ? 'Unduh' : 'Update sekarang';
   $('#updModal').hidden = false;
   $('#updNow').focus();
 }
@@ -675,6 +700,7 @@ $('#updLater').onclick = hideUpdateModal;
 $('#updModal').onclick = (e) => { if (e.target.id === 'updModal' && S.upd.state === 'avail') hideUpdateModal(); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#updModal').hidden && S.upd.state === 'avail') hideUpdateModal(); });
 $('#updNow').onclick = async () => {
+  if (S.upd.mobile) { openApkPage(); return; }
   $('#updNow').disabled = true; $('#updLater').disabled = true;
   $('#updNow').textContent = 'Mengunduh…';
   $('#updBar').hidden = false;
@@ -813,4 +839,6 @@ document.addEventListener('mousedown', (e) => {
   setTimeout(() => checkUpdate(false), 1500);
   setInterval(() => checkUpdate(false), 3 * 3600 * 1000);
   window.addEventListener('focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) checkUpdate(false); });
+  // di HP aplikasi jarang "focus"; periksa juga saat dibuka lagi dari latar belakang
+  if (MOBILE) document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastCheck > 30 * 60 * 1000) checkUpdate(false); });
 })();

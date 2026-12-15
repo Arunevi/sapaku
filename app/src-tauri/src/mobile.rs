@@ -52,3 +52,28 @@ pub fn set_theme<R: Runtime>(app: &AppHandle<R>, dark: bool) {
         let _ = n.0.run_mobile_plugin::<serde_json::Value>("setTheme", ThemeArgs { dark });
     }
 }
+
+#[derive(Deserialize)]
+struct Latest {
+    version: Option<String>,
+}
+
+/// Newest released version whose APK is on the update server ("" if none). Blocks until
+/// the Kotlin side answers, so call it off the main thread.
+pub fn latest_version<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    let n = app.try_state::<Native>().ok_or("Plugin Android belum siap")?;
+    let r: Latest = n.0.run_mobile_plugin("latestVersion", ()).map_err(|e| e.to_string())?;
+    Ok(r.version.unwrap_or_default().trim().to_string())
+}
+
+#[derive(Serialize)]
+struct UpdateArgs {
+    version: String,
+}
+
+pub fn open_update_page<R: Runtime>(app: &AppHandle<R>, version: String) -> Result<(), String> {
+    let n = app.try_state::<Native>().ok_or("Plugin Android belum siap")?;
+    n.0.run_mobile_plugin::<serde_json::Value>("openUpdatePage", UpdateArgs { version })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
