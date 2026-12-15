@@ -132,3 +132,18 @@ input::placeholder,textarea::placeholder{color:var(--tx3)}
 @keyframes float{50%{transform:translateY(-8px)}}
 @keyframes grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* jendela update otomatis */
+.updmodal{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.38);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);animation:fade .25s both}
+.updmodal[hidden]{display:none}
+.updbox{width:400px;max-width:calc(100% - 40px);border-radius:22px;background:var(--panel);box-shadow:0 30px 80px rgba(0,0,0,.3);overflow:hidden;animation:up .4s cubic-bezier(.2,.9,.3,1.2) both}
+.updhero{height:120px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.25),transparent 55%),linear-gradient(135deg,#0F766E,#14B8A6)}
+.updhero .logo{background:rgba(255,255,255,.18);color:#fff}
+.updbody{padding:20px 22px 22px;display:flex;flex-direction:column;gap:8px}
+.updtag{align-self:flex-start;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--acc);background:var(--soft);padding:4px 9px;border-radius:99px}
+.updbody h3{margin:2px 0 0;font-size:19px;font-weight:800}
+.updver{font-size:13px;color:var(--tx2)}
+.updnotes{font-size:13px;color:var(--tx2);line-height:1.5;max-height:120px;overflow:auto;white-space:pre-line}
+.updnotes:empty{display:none}
+.updacts{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.updbox .bar{margin-top:6px}
