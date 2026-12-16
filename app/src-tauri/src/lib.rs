@@ -104,7 +104,7 @@ fn set_contact_pref(s: tauri::State<'_, AppState>, key: String, nick: Option<Str
 /// harmless empty answer, so the page can call it without checking the platform.
 #[tauri::command]
 async fn mobile(app: tauri::AppHandle, cmd: String, args: Option<serde_json::Value>) -> R<serde_json::Value> {
-    const ALLOWED: &[&str] = &["getBgMode", "setBgMode", "setSound", "clearNotif", "takeOpenChat"];
+    const ALLOWED: &[&str] = &["getBgMode", "setBgMode", "setSound", "clearNotif", "takeOpenChat", "startScreenShare", "stopScreenShare"];
     if !ALLOWED.contains(&cmd.as_str()) {
         return Err("perintah tidak dikenal".into());
     }

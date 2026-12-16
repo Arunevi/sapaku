@@ -1,6 +1,9 @@
 package site.temuhati.sapaku
 
 import android.app.Activity
+import android.media.projection.MediaProjectionManager
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.ActivityCallback
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
@@ -73,8 +76,11 @@ class SapakuPlugin(private val activity: Activity) : Plugin(activity) {
   private val ctx get() = activity.applicationContext
 
   // Pilihan "jalan terus di latar belakang" berlaku lagi setiap aplikasi dibuka.
+  private var web: WebView? = null
+
   override fun load(webView: WebView) {
     super.load(webView)
+    web = webView
     Notif.ensureChannels(ctx)
     if (Notif.prefs(ctx).getString("bg_mode", "") == "always") startService()
   }
@@ -266,5 +272,46 @@ class SapakuPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject(e.message ?: "Gagal membuka unduhan update")
     }
+  }
+
+  // ---- Bagikan layar di panggilan (web view Android tidak punya getDisplayMedia) ----
+  // Minta izin sistem; setelah diizinkan, layanan latar depan menangkap layar dan mengirim
+  // bingkai JPEG ke window.__skFrame di halaman. Berhenti: window.__skEnded().
+  @Command
+  fun startScreenShare(invoke: Invoke) {
+    try {
+      val mpm = activity.getSystemService(MediaProjectionManager::class.java)
+      startActivityForResult(invoke, mpm.createScreenCaptureIntent(), "screenShareResult")
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "Tidak bisa meminta izin berbagi layar")
+    }
+  }
+
+  @ActivityCallback
+  fun screenShareResult(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    if (result.resultCode != Activity.RESULT_OK || data == null) {
+      invoke.reject("Izin berbagi layar ditolak")
+      return
+    }
+    val js = fun(code: String) { web?.post { web?.evaluateJavascript(code, null) } }
+    ScreenShare.sink = { b64 -> js("window.__skFrame&&window.__skFrame('$b64')") }
+    ScreenShare.onEnd = { js("window.__skEnded&&window.__skEnded()") }
+    try {
+      val i = Intent(activity, ScreenShareService::class.java)
+        .putExtra(ScreenShareService.EXTRA_CODE, result.resultCode)
+        .putExtra(ScreenShareService.EXTRA_DATA, data)
+      ContextCompat.startForegroundService(activity, i)
+      invoke.resolve()
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "Tidak bisa memulai berbagi layar")
+    }
+  }
+
+  @Command
+  fun stopScreenShare(invoke: Invoke) {
+    ScreenShare.sink = null
+    activity.stopService(Intent(activity, ScreenShareService::class.java))
+    invoke.resolve()
   }
 }

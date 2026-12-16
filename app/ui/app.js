@@ -100,6 +100,8 @@ const calls = window.SapakuCall({
   avatar: (id) => avatar(id, peerName(id)),
   online: (id) => !!S.peers.get(id)?.online,
   self: () => S.me?.id || '',
+  // Android: the web view cannot capture the screen, the app does it (SapakuPlugin.kt).
+  nativeShare: ANDROID ? { start: () => invoke('mobile', { cmd: 'startScreenShare' }), stop: () => invoke('mobile', { cmd: 'stopScreenShare' }) } : null,
   groupMembers: (gid) => S.groups.get(gid)?.members || [],
   groupName: (gid) => S.groups.get(gid)?.name || 'Grup',
   // A group call started or ended: show or hide "Gabung panggilan" in that group's header.

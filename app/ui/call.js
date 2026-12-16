@@ -140,8 +140,11 @@
     const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
     const mmss = (ms) => { const s = Math.floor(ms / 1000); const h = Math.floor(s / 3600); const m = Math.floor(s / 60) % 60; const p = (n) => String(n).padStart(2, '0'); return (h ? h + ':' + p(m) : m) + ':' + p(s % 60); };
     const canCapture = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.RTCPeerConnection);
-    // Phones' browsers and the Android WebView cannot share their screen; computers can.
-    const canShare = () => !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia && window.RTCPeerConnection);
+    // Computers share their screen with getDisplayMedia. The Android WebView has none, so the
+    // Android app (opt.nativeShare) captures the screen natively and sends small JPEG pictures that
+    // are drawn on a canvas here. Phone browsers (Sapaku Web) cannot share: they only watch.
+    const hasDisplay = () => !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+    const canShare = () => !!window.RTCPeerConnection && (hasDisplay() || !!opt.nativeShare);
     const me = () => (opt.self ? opt.self() : '');
     const title = (c) => (c.group ? c.gname || opt.groupName?.(c.group) || 'Grup' : opt.name(c.peer));
 
@@ -584,18 +587,51 @@
     }
 
     // ---------- screen sharing ----------
+    // Android: pictures from the app, drawn on a canvas that becomes a video track.
+    async function nativeScreen() {
+      await opt.nativeShare.start(); // asks the system for permission; rejects if refused
+      const cv = document.createElement('canvas');
+      cv.width = 640; cv.height = 360;
+      const g = cv.getContext('2d');
+      const stream = cv.captureStream(10);
+      let busy = false, first = false, ready;
+      const firstFrame = new Promise((res) => { ready = res; });
+      window.__skFrame = (b64) => {
+        if (busy) return;
+        busy = true;
+        try {
+          const bin = atob(b64), u = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+          createImageBitmap(new Blob([u], { type: 'image/jpeg' })).then((bm) => {
+            if (cv.width !== bm.width || cv.height !== bm.height) { cv.width = bm.width; cv.height = bm.height; }
+            g.drawImage(bm, 0, 0);
+            if (bm.close) bm.close();
+            if (!first) { first = true; ready(); }
+          }).catch(() => {}).finally(() => { busy = false; });
+        } catch (_) { busy = false; }
+      };
+      window.__skEnded = () => { if (cur && cur.screen === stream) stopShare(cur); };
+      stream.native = true;
+      await Promise.race([firstFrame, new Promise((_, rej) => setTimeout(() => rej(new Error('Layar tidak terekam')), 6000))]).catch((e) => { opt.nativeShare.stop(); throw e; });
+      return stream;
+    }
+    function dropNative(s) {
+      if (s && s.native && opt.nativeShare) { window.__skFrame = null; window.__skEnded = null; Promise.resolve(opt.nativeShare.stop()).catch(() => {}); }
+    }
+
     async function startShare(c) {
       if (c.screen || !canShare()) return;
       let s;
       try {
-        s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
+        s = hasDisplay() ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false }) : await nativeScreen();
       } catch (e) {
-        if (!e || (e.name !== 'NotAllowedError' && e.name !== 'AbortError')) opt.toast('Tidak bisa membagikan layar', (e && e.message) || String(e), 'warn');
+        if (!hasDisplay()) opt.toast('Layar tidak dibagikan', (e && e.message) || String(e), 'warn');
+        else if (!e || (e.name !== 'NotAllowedError' && e.name !== 'AbortError')) opt.toast('Tidak bisa membagikan layar', (e && e.message) || String(e), 'warn');
         else if (e.name === 'NotAllowedError') opt.toast('Layar tidak dibagikan', 'Izin berbagi layar ditolak atau dibatalkan. Di Mac, izinkan Sapaku di Pengaturan Sistem > Privasi > Perekaman Layar.', 'warn');
         return;
       }
       const t = s.getVideoTracks()[0];
-      if (cur !== c || !t) { s.getTracks().forEach((x) => x.stop()); return; }
+      if (cur !== c || !t) { s.getTracks().forEach((x) => x.stop()); dropNative(s); return; }
       try { t.contentHint = 'detail'; } catch (_) {}
       t.onended = () => { if (cur === c && c.screen === s) stopShare(c); };
       c.screen = s;
@@ -615,6 +651,7 @@
         sendTo(c, P.id, { t: 'share', on: false }).catch(() => {});
       }
       s.getTracks().forEach((x) => { x.onended = null; x.stop(); });
+      dropNative(s);
       draw();
     }
 
@@ -848,7 +885,7 @@
       for (const P of c.parts.values()) { clearTimeout(P.lostTimer); try { P.pc.close(); } catch (_) {} }
       const had = c.parts.size;
       c.parts.clear();
-      if (c.screen) { c.screen.getTracks().forEach((x) => { x.onended = null; x.stop(); }); c.screen = null; }
+      if (c.screen) { const sc = c.screen; c.screen = null; sc.getTracks().forEach((x) => { x.onended = null; x.stop(); }); dropNative(sc); }
       stopMedia(c.local);
       if (c.group) ongLeave(c.id, me());
       const dur = c.started ? mmss(Date.now() - c.started) : '';
