@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::proto::Room;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ChatMessage {
     pub id: Uuid,
     /// The other person for direct chats; the sender for public-room messages.
@@ -19,6 +19,13 @@ pub struct ChatMessage {
     /// Unix time in milliseconds.
     pub ts: i64,
     pub delivered: bool,
+    /// The message this one answers.
+    #[serde(rename = "replyTo")]
+    pub reply_to: Option<Uuid>,
+    /// Mine: the other person opened it. Theirs: I told them I read it.
+    pub read: bool,
+    /// Removed for everyone by its sender; `text` is then empty.
+    pub deleted: bool,
 }
 
 /// Local-only settings for one chat: nickname, star and mute. `key` is the contact's id,
@@ -71,32 +78,102 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS contact_prefs(
                key TEXT PRIMARY KEY, nick TEXT, star INTEGER NOT NULL DEFAULT 0, mute INTEGER NOT NULL DEFAULT 0);",
         )?;
+        // v0.1.11: replies, read receipts, removed messages.
+        if db.prepare("SELECT reply_to FROM messages LIMIT 0").is_err() {
+            db.execute_batch(
+                "ALTER TABLE messages ADD COLUMN reply_to TEXT;
+                 ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN del_pending INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         Ok(Self { db })
     }
 
     /// Returns false when the message was already stored (sent again after a reconnect).
     pub fn insert(&self, m: &ChatMessage) -> Result<bool> {
         let n = self.db.execute(
-            "INSERT OR IGNORE INTO messages(id, peer, room, mine, text, ts, delivered) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![m.id.to_string(), m.peer.to_string(), room_str(m.room), m.mine, m.text, m.ts, m.delivered],
+            "INSERT OR IGNORE INTO messages(id, peer, room, mine, text, ts, delivered, reply_to) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![m.id.to_string(), m.peer.to_string(), room_str(m.room), m.mine, m.text, m.ts, m.delivered, m.reply_to.map(|r| r.to_string())],
         )?;
         Ok(n > 0)
     }
 
     /// My direct messages to `peer` that have not been confirmed yet, oldest first.
     pub fn undelivered_to(&self, peer: Uuid) -> Result<Vec<ChatMessage>> {
-        let mut st = self.db.prepare(
-            "SELECT id, text, ts FROM messages WHERE room='direct' AND mine=1 AND delivered=0 AND peer=?1 ORDER BY ts LIMIT 500",
-        )?;
-        let rows = st.query_map(params![peer.to_string()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-        })?;
-        Ok(rows
-            .filter_map(|r| r.ok())
-            .filter_map(|(id, text, ts)| {
-                Some(ChatMessage { id: id.parse().ok()?, peer, room: Room::Direct, mine: true, text, ts, delivered: false })
-            })
-            .collect())
+        self.select("room='direct' AND mine=1 AND delivered=0 AND deleted=0 AND peer=?1 ORDER BY ts LIMIT 500", params![peer.to_string()])
+    }
+
+    /// My direct messages to `peer` removed for everyone while they were away.
+    pub fn pending_deletes(&self, peer: Uuid) -> Result<Vec<Uuid>> {
+        let mut st = self.db.prepare("SELECT id FROM messages WHERE room='direct' AND mine=1 AND del_pending=1 AND peer=?1")?;
+        let rows = st.query_map(params![peer.to_string()], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()?.parse().ok()).collect())
+    }
+
+    pub fn delete_sent(&self, id: Uuid) -> Result<()> {
+        self.db.execute("UPDATE messages SET del_pending=0 WHERE id=?1", params![id.to_string()])?;
+        Ok(())
+    }
+
+    pub fn get(&self, id: Uuid) -> Result<Option<ChatMessage>> {
+        Ok(self.select("id=?1", params![id.to_string()])?.into_iter().next())
+    }
+
+    /// Removes a message for everyone: the text goes, a "deleted" mark stays.
+    /// `pending`: a direct message whose removal still has to reach the other person.
+    pub fn mark_deleted(&self, id: Uuid, pending: bool) -> Result<()> {
+        self.db.execute("UPDATE messages SET text='', deleted=1, del_pending=?2 WHERE id=?1", params![id.to_string(), pending])?;
+        Ok(())
+    }
+
+    /// Removes a message from this device only.
+    pub fn remove(&self, id: Uuid) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM messages WHERE id=?1", params![id.to_string()])? > 0)
+    }
+
+    /// Their direct messages that I have not confirmed as read yet.
+    pub fn unread_from(&self, peer: Uuid) -> Result<Vec<Uuid>> {
+        let mut st = self
+            .db
+            .prepare("SELECT id FROM messages WHERE room='direct' AND mine=0 AND read=0 AND deleted=0 AND peer=?1 LIMIT 1000")?;
+        let rows = st.query_map(params![peer.to_string()], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()?.parse().ok()).collect())
+    }
+
+    /// Marks messages read. With `mine_to`, only my direct messages to that person count
+    /// (their read receipt); otherwise their messages to me. Returns the ids that changed.
+    pub fn mark_read(&self, ids: &[Uuid], mine_to: Option<Uuid>) -> Result<Vec<Uuid>> {
+        let mut out = Vec::new();
+        for id in ids.iter().take(1000) {
+            let n = match mine_to {
+                Some(p) => self.db.execute(
+                    "UPDATE messages SET read=1, delivered=1 WHERE id=?1 AND room='direct' AND mine=1 AND peer=?2 AND read=0",
+                    params![id.to_string(), p.to_string()],
+                )?,
+                None => self.db.execute("UPDATE messages SET read=1 WHERE id=?1 AND mine=0", params![id.to_string()])?,
+            };
+            if n > 0 {
+                out.push(*id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Messages whose text contains `q` (any case), newest first.
+    pub fn search(&self, q: &str, limit: usize) -> Result<Vec<ChatMessage>> {
+        let q = q.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        self.select("deleted=0 AND text LIKE ?1 ESCAPE '\\' ORDER BY ts DESC LIMIT ?2", params![like, limit as i64])
+    }
+
+    fn select(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<ChatMessage>> {
+        let mut st = self.db.prepare(&format!("SELECT {COLS} FROM messages WHERE {filter}"))?;
+        let rows = st.query_map(p, row_message)?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     pub fn prefs(&self) -> Result<Vec<ContactPref>> {
@@ -135,21 +212,8 @@ impl Store {
 
     /// Latest `limit` messages, oldest first. `peer` = None means the public room.
     pub fn history(&self, peer: Option<Uuid>, limit: usize) -> Result<Vec<ChatMessage>> {
-        let map = |r: &rusqlite::Row| -> rusqlite::Result<ChatMessage> {
-            let id: String = r.get(0)?;
-            let peer: String = r.get(1)?;
-            let room: String = r.get(2)?;
-            Ok(ChatMessage {
-                id: id.parse().unwrap_or_default(),
-                peer: peer.parse().unwrap_or_default(),
-                room: if room == "public" { Room::Public } else { Room::Direct },
-                mine: r.get(3)?,
-                text: r.get(4)?,
-                ts: r.get(5)?,
-                delivered: r.get(6)?,
-            })
-        };
-        let cols = "id, peer, room, mine, text, ts, delivered";
+        let map = row_message;
+        let cols = COLS;
         let mut out: Vec<ChatMessage> = match peer {
             Some(p) => {
                 let mut st = self.db.prepare(&format!(
@@ -198,6 +262,27 @@ impl Store {
     }
 }
 
+const COLS: &str = "id, peer, room, mine, text, ts, delivered, reply_to, read, deleted";
+
+fn row_message(r: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
+    let id: String = r.get(0)?;
+    let peer: String = r.get(1)?;
+    let room: String = r.get(2)?;
+    let reply: Option<String> = r.get(7)?;
+    Ok(ChatMessage {
+        id: id.parse().unwrap_or_default(),
+        peer: peer.parse().unwrap_or_default(),
+        room: if room == "public" { Room::Public } else { Room::Direct },
+        mine: r.get(3)?,
+        text: r.get(4)?,
+        ts: r.get(5)?,
+        delivered: r.get(6)?,
+        reply_to: reply.and_then(|s| s.parse().ok()),
+        read: r.get(8)?,
+        deleted: r.get(9)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,7 +291,7 @@ mod tests {
         let s = Store::in_memory().unwrap();
         let p = Uuid::new_v4();
         for i in 0..3 {
-            s.insert(&ChatMessage { id: Uuid::new_v4(), peer: p, room: Room::Direct, mine: i % 2 == 0, text: format!("m{i}"), ts: i, delivered: false }).unwrap();
+            s.insert(&ChatMessage { id: Uuid::new_v4(), peer: p, room: Room::Direct, mine: i % 2 == 0, text: format!("m{i}"), ts: i, ..Default::default() }).unwrap();
         }
         let h = s.history(Some(p), 2).unwrap();
         assert_eq!(h.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
@@ -222,7 +307,7 @@ mod tests {
     fn outbox_and_prefs() {
         let s = Store::in_memory().unwrap();
         let p = Uuid::new_v4();
-        let m = ChatMessage { id: Uuid::new_v4(), peer: p, room: Room::Direct, mine: true, text: "x".into(), ts: 1, delivered: false };
+        let m = ChatMessage { id: Uuid::new_v4(), peer: p, room: Room::Direct, mine: true, text: "x".into(), ts: 1, ..Default::default() };
         assert!(s.insert(&m).unwrap());
         assert!(!s.insert(&m).unwrap());
         assert_eq!(s.undelivered_to(p).unwrap(), vec![m.clone()]);
@@ -237,4 +322,40 @@ mod tests {
         s.set_pref(&ContactPref { key: p.to_string(), ..Default::default() }).unwrap();
         assert!(s.prefs().unwrap().is_empty());
     }
+
+    #[test]
+    fn read_reply_delete_search() {
+        let s = Store::in_memory().unwrap();
+        let p = Uuid::new_v4();
+        let theirs = ChatMessage { id: Uuid::new_v4(), peer: p, text: "Rapat jam 3, 100% hadir_ya".into(), ts: 1, delivered: true, ..Default::default() };
+        let mine = ChatMessage { id: Uuid::new_v4(), peer: p, mine: true, text: "siap".into(), ts: 2, reply_to: Some(theirs.id), ..Default::default() };
+        s.insert(&theirs).unwrap();
+        s.insert(&mine).unwrap();
+        assert_eq!(s.get(mine.id).unwrap().unwrap().reply_to, Some(theirs.id));
+
+        assert_eq!(s.unread_from(p).unwrap(), vec![theirs.id]);
+        assert_eq!(s.mark_read(&[theirs.id], None).unwrap(), vec![theirs.id]);
+        assert!(s.unread_from(p).unwrap().is_empty());
+        // A receipt only counts for my own messages to that person.
+        assert!(s.mark_read(&[mine.id], Some(Uuid::new_v4())).unwrap().is_empty());
+        assert_eq!(s.mark_read(&[mine.id, theirs.id], Some(p)).unwrap(), vec![mine.id]);
+        assert!(s.get(mine.id).unwrap().unwrap().read);
+
+        assert_eq!(s.search("RAPAT", 10).unwrap().len(), 1);
+        assert_eq!(s.search("100%", 10).unwrap().len(), 1);
+        assert!(s.search("0%h", 10).unwrap().is_empty());
+        assert!(s.search("r_pat", 10).unwrap().is_empty());
+        assert!(s.search("  ", 10).unwrap().is_empty());
+
+        s.mark_deleted(mine.id, true).unwrap();
+        let d = s.get(mine.id).unwrap().unwrap();
+        assert!(d.deleted && d.text.is_empty());
+        assert_eq!(s.pending_deletes(p).unwrap(), vec![mine.id]);
+        s.delete_sent(mine.id).unwrap();
+        assert!(s.pending_deletes(p).unwrap().is_empty());
+        assert!(s.search("siap", 10).unwrap().is_empty());
+        assert!(s.remove(theirs.id).unwrap());
+        assert_eq!(s.history(Some(p), 10).unwrap().len(), 1);
+    }
+
 }

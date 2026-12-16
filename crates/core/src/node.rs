@@ -143,6 +143,12 @@ pub enum Event {
     KeyChanged { peer: Uuid, name: String },
     /// Call signaling from a contact (JSON text, see [`Node::send_signal`]).
     Signal { peer: Uuid, data: String },
+    /// The other person opened these direct messages of mine.
+    #[serde(rename_all = "camelCase")]
+    Read { peer: Uuid, msg_ids: Vec<Uuid> },
+    /// A message was removed for everyone by its sender.
+    #[serde(rename_all = "camelCase")]
+    Deleted { msg_id: Uuid },
 }
 
 struct Peer {
@@ -154,6 +160,8 @@ struct Peer {
     conn_gen: Option<u64>,
     online: bool,
     photo: Option<String>,
+    /// What the current connection understands beyond plain chat (see [`Wire::Caps`]).
+    caps: u16,
 }
 
 impl Peer {
@@ -572,6 +580,7 @@ impl Node {
                 conn_gen: None,
                 online: false,
                 photo: self.cached_photo(id),
+                caps: 0,
             });
             let before = Self::peer_view(id, p);
             f(p);
@@ -817,7 +826,14 @@ impl Node {
             p.addr = Some(SocketAddr::new(ip, tcp_port));
             p.pubkey = Some(remote_key);
             p.conn_gen = Some(generation);
+            p.caps = 0;
         });
+        if let Ok(bytes) = encode(&Wire::Caps { level: CAPS_LEVEL }) {
+            let w = writer.clone();
+            tokio::spawn(async move {
+                let _ = w.send(&bytes).await;
+            });
+        }
         // Our photo goes separately: Hello stays small, and older versions ignore it.
         if let Some(jpeg) = self.inner.photo.read().unwrap().clone() {
             if let Ok(bytes) = encode(&Wire::Photo { jpeg }) {
@@ -827,19 +843,30 @@ impl Node {
                 });
             }
         }
-        // Messages written while this contact was away go out now.
-        if let Ok(waiting) = lock(&self.inner.store).undelivered_to(id) {
-            if !waiting.is_empty() {
-                let w = writer.clone();
-                tokio::spawn(async move {
-                    for m in waiting {
-                        let Ok(b) = encode(&Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text, room: Room::Direct }) else { continue };
-                        if w.send(&b).await.is_err() {
-                            break;
-                        }
+        // Messages written (or removed) while this contact was away go out now. A short wait
+        // lets their Caps arrive first, so replies keep their quote.
+        {
+            let n = self.clone();
+            let w = writer.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let caps = lock(&n.inner.peers).get(&id).map(|p| p.caps).unwrap_or(0);
+                let waiting = lock(&n.inner.store).undelivered_to(id).unwrap_or_default();
+                for m in waiting {
+                    let Ok(b) = encode(&chat_wire(&m, caps)) else { continue };
+                    if w.send(&b).await.is_err() {
+                        return;
                     }
-                });
-            }
+                }
+                let removed = lock(&n.inner.store).pending_deletes(id).unwrap_or_default();
+                for msg_id in removed {
+                    let Ok(b) = encode(&Wire::Delete { msg_id }) else { continue };
+                    if w.send(&b).await.is_err() {
+                        return;
+                    }
+                    let _ = lock(&n.inner.store).delete_sent(msg_id);
+                }
+            });
         }
         let n = self.clone();
         self.bg(async move { n.read_loop(id, generation, reader, writer).await });
@@ -899,14 +926,26 @@ impl Node {
 
     async fn dispatch(&self, from: Uuid, w: Wire, writer: &SecureWriter) -> Result<()> {
         match w {
-            Wire::Chat { msg_id, ts, text, room } => {
-                let m = ChatMessage { id: msg_id, peer: from, room, mine: false, text: text.chars().take(20_000).collect(), ts, delivered: true };
-                // A message sent again after a reconnect is only confirmed, not shown twice.
-                if lock(&self.inner.store).insert(&m)? {
-                    self.emit(Event::Typing { peer: from, room, typing: false });
-                    self.emit(Event::Message(m));
+            Wire::Chat { msg_id, ts, text, room } => self.receive_chat(from, msg_id, ts, text, room, None, writer).await?,
+            Wire::Reply { msg_id, ts, text, room, reply_to } => self.receive_chat(from, msg_id, ts, text, room, Some(reply_to), writer).await?,
+            Wire::Caps { level } => {
+                if let Some(p) = lock(&self.inner.peers).get_mut(&from) {
+                    p.caps = level;
                 }
-                writer.send(&encode(&Wire::Ack { msg_id })?).await?;
+            }
+            Wire::Read { msg_ids } => {
+                let changed = lock(&self.inner.store).mark_read(&msg_ids, Some(from))?;
+                if !changed.is_empty() {
+                    self.emit(Event::Read { peer: from, msg_ids: changed });
+                }
+            }
+            Wire::Delete { msg_id } => {
+                let m = lock(&self.inner.store).get(msg_id)?;
+                // Only the sender can remove a message for everyone.
+                if let Some(m) = m.filter(|m| !m.mine && m.peer == from && !m.deleted) {
+                    lock(&self.inner.store).mark_deleted(m.id, false)?;
+                    self.emit(Event::Deleted { msg_id });
+                }
             }
             Wire::Ack { msg_id } => {
                 lock(&self.inner.store).mark_delivered(msg_id)?;
@@ -959,14 +998,16 @@ impl Node {
     // ---------- chat ----------
 
     pub async fn send_direct(&self, peer: Uuid, text: String) -> Result<ChatMessage> {
-        let text = text.trim_end().to_string();
-        if text.trim().is_empty() {
-            bail!("pesan kosong");
-        }
-        let m = ChatMessage { id: Uuid::new_v4(), peer, room: Room::Direct, mine: true, text, ts: now_ms(), delivered: false };
+        self.send_direct_reply(peer, text, None).await
+    }
+
+    /// Like [`send_direct`](Self::send_direct), optionally answering an earlier message.
+    pub async fn send_direct_reply(&self, peer: Uuid, text: String, reply_to: Option<Uuid>) -> Result<ChatMessage> {
+        let text = clean_text(text)?;
+        let m = ChatMessage { id: Uuid::new_v4(), peer, room: Room::Direct, mine: true, text, ts: now_ms(), reply_to, ..Default::default() };
         lock(&self.inner.store).insert(&m)?;
         // Not reachable now: the message stays waiting and goes out on the next connection.
-        if let Err(e) = self.send_to(peer, &Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: Room::Direct }).await {
+        if let Err(e) = self.send_to(peer, &chat_wire(&m, self.caps_of(peer))).await {
             tracing::debug!("send to {peer} later: {e:#}");
         }
         Ok(m)
@@ -974,18 +1015,94 @@ impl Node {
 
     /// Sends to everyone online. Returns the stored message and how many people got it.
     pub async fn send_public(&self, text: String) -> Result<(ChatMessage, usize)> {
-        let text = text.trim_end().to_string();
-        if text.trim().is_empty() {
-            bail!("pesan kosong");
-        }
+        self.send_public_reply(text, None).await
+    }
+
+    pub async fn send_public_reply(&self, text: String, reply_to: Option<Uuid>) -> Result<(ChatMessage, usize)> {
+        let text = clean_text(text)?;
         let me = self.inner.me.read().unwrap().0;
-        let m = ChatMessage { id: Uuid::new_v4(), peer: me, room: Room::Public, mine: true, text, ts: now_ms(), delivered: false };
+        let m = ChatMessage { id: Uuid::new_v4(), peer: me, room: Room::Public, mine: true, text, ts: now_ms(), reply_to, ..Default::default() };
         lock(&self.inner.store).insert(&m)?;
-        let wire = Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: Room::Public };
-        let targets: Vec<Uuid> = lock(&self.inner.peers).iter().filter(|(_, p)| p.online).map(|(id, _)| *id).collect();
-        let sends = targets.iter().map(|id| self.send_to(*id, &wire));
+        let targets: Vec<(Uuid, u16)> = lock(&self.inner.peers).iter().filter(|(_, p)| p.online).map(|(id, p)| (*id, p.caps)).collect();
+        let sends = targets.iter().map(|(id, caps)| {
+            let w = chat_wire(&m, *caps);
+            async move { self.send_to(*id, &w).await }
+        });
         let ok = futures_join_all(sends).await.into_iter().filter(|r| r.is_ok()).count();
         Ok((m, ok))
+    }
+
+    fn caps_of(&self, peer: Uuid) -> u16 {
+        lock(&self.inner.peers).get(&peer).map(|p| p.caps).unwrap_or(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn receive_chat(&self, from: Uuid, msg_id: Uuid, ts: i64, text: String, room: Room, reply_to: Option<Uuid>, writer: &SecureWriter) -> Result<()> {
+        let m = ChatMessage { id: msg_id, peer: from, room, text: text.chars().take(20_000).collect(), ts, delivered: true, reply_to, ..Default::default() };
+        // A message sent again after a reconnect is only confirmed, not shown twice.
+        if lock(&self.inner.store).insert(&m)? {
+            self.emit(Event::Typing { peer: from, room, typing: false });
+            self.emit(Event::Message(m));
+        }
+        writer.send(&encode(&Wire::Ack { msg_id })?).await?;
+        Ok(())
+    }
+
+    /// The direct chat with `peer` is open on screen: tell them their messages were read.
+    /// Only over a connection that is already up; otherwise next time the chat is opened.
+    pub async fn mark_read(&self, peer: Uuid) -> Result<usize> {
+        let ids = lock(&self.inner.store).unread_from(peer)?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let Some(w) = lock(&self.inner.conns).get(&peer).map(|(_, w)| w.clone()) else { return Ok(0) };
+        w.send(&encode(&Wire::Read { msg_ids: ids.clone() })?).await?;
+        Ok(lock(&self.inner.store).mark_read(&ids, None)?.len())
+    }
+
+    /// Removes a message. `for_everyone` (only my own messages): the text is gone on every
+    /// device that got it (a direct contact who is away gets it when they come back);
+    /// otherwise only from this device.
+    pub async fn delete_message(&self, msg_id: Uuid, for_everyone: bool) -> Result<()> {
+        let m = lock(&self.inner.store).get(msg_id)?.context("pesan tidak ditemukan")?;
+        if !for_everyone {
+            lock(&self.inner.store).remove(msg_id)?;
+            return Ok(());
+        }
+        if !m.mine {
+            bail!("hanya pesan sendiri yang bisa dihapus untuk semua");
+        }
+        if m.deleted {
+            return Ok(());
+        }
+        let wire = Wire::Delete { msg_id };
+        match m.room {
+            Room::Direct => {
+                // Never delivered: nothing to take back, it just won't go out.
+                let pending = m.delivered;
+                lock(&self.inner.store).mark_deleted(msg_id, pending)?;
+                if pending && self.send_to(m.peer, &wire).await.is_ok() {
+                    lock(&self.inner.store).delete_sent(msg_id)?;
+                }
+            }
+            Room::Public => {
+                lock(&self.inner.store).mark_deleted(msg_id, false)?;
+                let targets: Vec<Uuid> = lock(&self.inner.peers).iter().filter(|(_, p)| p.online).map(|(id, _)| *id).collect();
+                futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
+            }
+        }
+        self.emit(Event::Deleted { msg_id });
+        Ok(())
+    }
+
+    /// Messages on this device whose text contains `q`, newest first.
+    pub fn search(&self, q: &str) -> Result<Vec<ChatMessage>> {
+        lock(&self.inner.store).search(q, 100)
+    }
+
+    /// One stored message (for showing what a reply answers).
+    pub fn message(&self, msg_id: Uuid) -> Result<Option<ChatMessage>> {
+        lock(&self.inner.store).get(msg_id)
     }
 
     pub async fn send_typing(&self, peer: Option<Uuid>, typing: bool) {
@@ -1274,4 +1391,20 @@ async fn futures_join_all<F: std::future::Future>(fs: impl Iterator<Item = F>) -
         out.push(f.await);
     }
     out
+}
+
+fn clean_text(text: String) -> Result<String> {
+    let text = text.trim_end().to_string();
+    if text.trim().is_empty() {
+        bail!("pesan kosong");
+    }
+    Ok(text)
+}
+
+/// A reply keeps its quote only for peers that understand it; others get the plain text.
+fn chat_wire(m: &ChatMessage, caps: u16) -> Wire {
+    match m.reply_to {
+        Some(reply_to) if caps >= 1 => Wire::Reply { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: m.room, reply_to },
+        _ => Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: m.room },
+    }
 }
