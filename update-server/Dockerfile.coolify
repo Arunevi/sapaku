@@ -13,6 +13,7 @@ RUN printf '%s\n' \
  '  location = /update/Sapaku.apk { types {} default_type application/vnd.android.package-archive; add_header Cache-Control "no-cache"; }' \
  '  location = /android { absolute_redirect off; return 302 /update/Sapaku.apk?t=$msec; }' \
  '  location /update/ { autoindex off; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
+ '  location = /discover.json { root /usr/share/nginx/html/update/site; default_type application/json; add_header Cache-Control "no-cache"; add_header Access-Control-Allow-Origin "*"; }' \
  '  location / { root /usr/share/nginx/html/update/site; try_files $uri /index.html @home; add_header Cache-Control "no-cache"; }' \
  '  location @home { default_type text/html; return 200 "<!doctype html><title>Sapaku</title><h1>Sapaku</h1><p>Server update untuk aplikasi Sapaku.</p>"; }' \
  '}' > /etc/nginx/conf.d/default.conf \
