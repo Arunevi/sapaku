@@ -1448,6 +1448,22 @@ impl Node {
         }
     }
 
+    /// The account key, for a phone node that runs inside this app (Sapaku Web) to join it.
+    pub fn account_secret(&self) -> [u8; 32] {
+        lock(&self.inner.account).secret()
+    }
+
+    /// Join the account with this key (no code: the caller already proved the right to).
+    pub async fn adopt_account(&self, secret: [u8; 32]) -> Result<()> {
+        if lock(&self.inner.account).secret() == secret {
+            return Ok(());
+        }
+        lock(&self.inner.account).adopt(secret)?;
+        self.announce_account().await;
+        self.emit(Event::Account);
+        Ok(())
+    }
+
     /// Leave the account: this device becomes a separate person again. Chats already copied stay.
     pub async fn unlink(&self) -> Result<()> {
         lock(&self.inner.account).reset()?;

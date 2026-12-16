@@ -55,6 +55,9 @@ struct GuestRec {
     /// SHA-256 of the cookie secret, hex.
     secret_hash: String,
     created: i64,
+    /// Joined with the "one account" QR: this phone's node uses the computer's account.
+    #[serde(default)]
+    linked: bool,
 }
 
 struct Live {
@@ -93,6 +96,8 @@ struct Inner {
     /// sapaku-ab12.local. Phones that resolve it keep working when the computer's IP changes.
     local_label: String,
     mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
+    /// This computer's account key, for phones that join it (set by the app).
+    account: Mutex<Option<Arc<dyn Fn() -> [u8; 32] + Send + Sync>>>,
 }
 
 /// Cheap to clone handle to the web host.
@@ -224,6 +229,7 @@ impl WebHost {
                 rejoin: Mutex::new(HashMap::new()),
                 local_label: local_label(&opts.data_dir),
                 mdns: Mutex::new(None),
+                account: Mutex::new(None),
                 opts,
             }),
         };
@@ -477,7 +483,15 @@ impl WebHost {
         Ok(())
     }
 
-    fn join(&self, code: &str, name: &str) -> Result<(GuestRec, String)> {
+    /// Where phones that join with the "one account" QR get this computer's account key.
+    pub fn set_account_source(&self, f: impl Fn() -> [u8; 32] + Send + Sync + 'static) {
+        *lock(&self.inner.account) = Some(Arc::new(f));
+    }
+
+    fn join(&self, code: &str, name: &str, linked: bool) -> Result<(GuestRec, String)> {
+        if linked && lock(&self.inner.account).is_none() {
+            bail!("Komputer ini belum bisa menautkan akun");
+        }
         let name: String = name.trim().chars().take(48).collect();
         if name.is_empty() {
             bail!("Nama tidak boleh kosong");
@@ -491,7 +505,7 @@ impl WebHost {
             *cur = new_code();
         }
         let secret = random_hex(32);
-        let rec = GuestRec { id: Uuid::new_v4(), name, secret_hash: sha_hex(&secret), created: now_ms() };
+        let rec = GuestRec { id: Uuid::new_v4(), name, secret_hash: sha_hex(&secret), created: now_ms(), linked };
         lock(&self.inner.guests).insert(rec.id, rec.clone());
         self.save_guests()?;
         Ok((rec.clone(), format!("{}.{}", rec.id, secret)))
@@ -535,6 +549,12 @@ impl WebHost {
         let (node, mut rx) = Node::start(o).await?;
         if node.profile().name != g.name || node.profile().status != Status::Online {
             node.set_profile(g.name.clone(), Status::Online).await?;
+        }
+        if g.linked {
+            let src = lock(&self.inner.account).clone();
+            if let Some(src) = src {
+                node.adopt_account(src()).await?;
+            }
         }
         let (tx, _) = broadcast::channel(512);
         let live = Arc::new(Live { node, events: tx.clone(), clients: AtomicUsize::new(0), idle_since: Mutex::new(Some(Instant::now())), away: Mutex::new(false) });
@@ -674,10 +694,13 @@ async fn api_me(State(h): State<WebHost>, headers: HeaderMap) -> Response {
 struct JoinReq {
     code: String,
     name: String,
+    /// Joined with the QR that makes the phone one account with the computer.
+    #[serde(default)]
+    account: bool,
 }
 
 async fn api_join(State(h): State<WebHost>, Json(req): Json<JoinReq>) -> Response {
-    match h.join(&req.code, &req.name) {
+    match h.join(&req.code, &req.name, req.account) {
         Ok((g, cookie)) => {
             let set = format!("{COOKIE}={cookie}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict");
             let mut res = Json(MeView { id: g.id, name: g.name, host: h.host_name() }).into_response();

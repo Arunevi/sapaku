@@ -1034,27 +1034,6 @@ function renderTransfers() {
 }
 $('#transfersView').onclick = transferAction;
 
-async function renderLink() {
-  const box = $('#linkBody');
-  if (!box) return;
-  let own = [];
-  try { own = await invoke('own_devices'); } catch (_) { /* older core */ }
-  const nearby = [...S.peers.values()].filter((p) => p.online && !isOwn(p.id));
-  box.innerHTML = `${own.length ? `<div style="margin-bottom:8px">Perangkat tertaut: ${own.map((i) => `<b>${esc(S.peers.get(i)?.name || 'Perangkat lain')}</b> ${S.peers.get(i)?.online ? '(terhubung)' : '(tidak terlihat sekarang)'}`).join(', ')}.</div>` : '<div style="margin-bottom:8px">Belum ada perangkat lain yang tertaut.</div>'}
-    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="pb sec" id="lkShow" type="button">Tampilkan kode di perangkat ini</button><span class="mono selectable" id="lkCode" style="font-size:20px;letter-spacing:3px"></span></div>
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><select id="lkHost" style="min-width:150px">${nearby.length ? nearby.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">Tidak ada perangkat terlihat</option>'}</select><input id="lkIn" inputmode="numeric" maxlength="6" placeholder="Kode 6 angka" style="width:130px"><button class="pb pri" id="lkJoin" type="button"${nearby.length ? '' : ' disabled'}>Gabung ke akun itu</button></div>
-    <div style="margin-top:6px">Cara: di perangkat A tekan "Tampilkan kode". Di perangkat B pilih A, ketik kodenya, lalu "Gabung". Kode berlaku 5 menit dan salah 3 kali akan hangus. B memakai akun A; chat yang sudah ada di B tetap ada dan digabung.</div>
-    ${own.length ? '<div class="row" style="margin-top:8px"><button class="pb sec" id="lkLeave" type="button">Lepas perangkat ini dari akun</button></div>' : ''}`;
-  $('#lkShow').onclick = async () => { try { const c = await invoke('link_start'); $('#lkCode').textContent = c.slice(0, 3) + ' ' + c.slice(3); } catch (e) { err(e); } };
-  $('#lkJoin').onclick = async () => {
-    const b = $('#lkJoin'); b.disabled = true;
-    try { S.me = await invoke('link_device', { host: $('#lkHost').value, code: $('#lkIn').value }); toast('Tertaut', 'Perangkat ini sekarang satu akun dengan perangkat itu. Chat sedang disinkronkan.', 'info'); reloadAll(0); } catch (e) { err(e); b.disabled = false; }
-  };
-  if ($('#lkLeave')) $('#lkLeave').onclick = async () => {
-    if (!confirm('Lepas perangkat ini dari akun? Chat yang sudah tersinkron tetap ada di sini, tetapi perangkat ini tidak lagi dianggap satu akun.')) return;
-    try { S.me = await invoke('unlink'); toast('Terlepas', 'Perangkat ini kembali menjadi akun sendiri.', 'info'); reloadAll(0); } catch (e) { err(e); }
-  };
-}
 function renderSettings() {
   const me = S.me;
   $('#settingsView').innerHTML = `<h2 data-drag>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
@@ -1070,7 +1049,6 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
-    <div class="box" id="linkBox" style="flex-direction:column;align-items:stretch;gap:10px"><div class="meta"><span class="ct">Satu akun di banyak perangkat</span><span class="cs">Tautkan HP dan komputer Anda supaya dianggap satu akun: chat tersinkron di semua perangkat, dan orang lain melihat Anda sebagai satu kontak. Sinkron jalan saat perangkat berada di jaringan Wi-Fi/LAN yang sama.</span></div><div id="linkBody" class="cs">…</div></div>
     <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
@@ -1111,13 +1089,110 @@ function renderSettings() {
       if (el && r) el.textContent = r.mode === 'always' ? 'Jalan terus: pesan dan panggilan tetap masuk saat aplikasi ditutup' : r.mode === 'open' ? 'Hanya saat aplikasi dibuka: hemat baterai' : 'Belum dipilih';
     }).catch(() => {});
   }
-  renderLink();
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
 
+// ---------- satu akun: perangkat tertaut, kode angka, pemindai QR ----------
+// Shown inside "Sambungkan HP" so everything about linking phones lives in one menu.
+function linkHtml(own, nearby) {
+  return `<div class="sec-label" style="padding-left:0">SATU AKUN DI BANYAK PERANGKAT</div>
+    <div class="cs">${own.length ? `Tertaut: ${own.map((i) => `<b>${esc(S.peers.get(i)?.name || 'Perangkat lain')}</b> ${S.peers.get(i)?.online ? '(terhubung)' : '(tidak terlihat sekarang)'}`).join(', ')}.` : 'Belum ada perangkat lain yang tertaut.'} Chat tersinkron saat perangkat ada di Wi-Fi/LAN yang sama, dan orang lain melihat semuanya sebagai satu kontak.</div>
+    ${MOBILE ? `<div class="row" style="gap:8px;margin-top:10px"><button class="pb pri" id="lkScan" type="button">Pindai QR dari komputer</button></div>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">${MOBILE ? '' : `<button class="pb sec" id="lkShow" type="button">Tampilkan kode angka</button><span class="mono selectable" id="lkCode" style="font-size:20px;letter-spacing:3px">${esc(S.lkShown || '')}</span>`}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><select id="lkHost" style="min-width:150px">${nearby.length ? nearby.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">Tidak ada perangkat terlihat</option>'}</select><input id="lkIn" inputmode="numeric" maxlength="6" placeholder="Kode 6 angka" style="width:130px"><button class="pb ${MOBILE ? 'sec' : 'pri'}" id="lkJoin" type="button"${nearby.length ? '' : ' disabled'}>Gabung ke akun itu</button></div>
+    <div class="cs" style="margin-top:6px">Tanpa QR: di perangkat A tekan "Tampilkan kode angka"; di perangkat B pilih A, ketik kodenya, lalu Gabung. Kode berlaku 5 menit dan salah 3 kali akan hangus. B memakai akun A; chat yang sudah ada di B tetap ada dan digabung.</div>
+    ${own.length ? '<div class="row" style="margin-top:8px"><button class="pb sec" id="lkLeave" type="button">Lepas perangkat ini dari akun</button></div>' : ''}`;
+}
+function bindLink(rerender) {
+  const root = $('#phoneView');
+  const done = async (p) => { S.me = p; toast('Tertaut', 'Perangkat ini sekarang satu akun dengan perangkat itu. Chat sedang disinkronkan.', 'info'); reloadAll(0); };
+  if ($('#lkShow')) $('#lkShow').onclick = async () => { try { const c = await invoke('link_start'); S.lkShown = c.slice(0, 3) + ' ' + c.slice(3); $('#lkCode').textContent = S.lkShown; } catch (e) { err(e); } };
+  if ($('#lkJoin')) $('#lkJoin').onclick = async () => {
+    const b = $('#lkJoin'); b.disabled = true;
+    try { await done(await invoke('link_device', { host: $('#lkHost').value, code: $('#lkIn').value })); } catch (e) { err(e); b.disabled = false; }
+  };
+  if ($('#lkLeave')) $('#lkLeave').onclick = async () => {
+    if (!confirm('Lepas perangkat ini dari akun? Chat yang sudah tersinkron tetap ada di sini, tetapi perangkat ini tidak lagi dianggap satu akun.')) return;
+    try { S.me = await invoke('unlink'); toast('Terlepas', 'Perangkat ini kembali menjadi akun sendiri.', 'info'); reloadAll(0); } catch (e) { err(e); }
+  };
+  if ($('#lkScan')) $('#lkScan').onclick = () => scanLinkQr(done);
+  void root; void rerender;
+}
+// QR from the computer: http://<ip>:<webport>/?k=..&a=1&h=<computer id>&t=<chat port>&c=<6 digit code>
+function parseLinkQr(text) {
+  try {
+    const u = new URL(String(text).trim());
+    const q = u.searchParams;
+    if (q.get('a') !== '1' || !q.get('h') || !q.get('t') || !/^\d{6}$/.test(q.get('c') || '')) return null;
+    return { host: q.get('h'), addr: `${u.hostname}:${q.get('t')}`, code: q.get('c') };
+  } catch { return null; }
+}
+async function scanLinkQr(done) {
+  const box = document.createElement('div');
+  box.className = 'modal-back';
+  box.style.cssText = 'position:fixed;inset:0;z-index:50;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#fff';
+  box.innerHTML = '<video playsinline muted style="width:100%;max-height:70vh;object-fit:cover"></video><div id="scanMsg" style="padding:0 20px;text-align:center">Arahkan kamera ke kode QR di komputer (menu Sambungkan HP).</div><button class="pb sec" id="scanX" type="button">Batal</button>';
+  document.body.appendChild(box);
+  const video = box.querySelector('video');
+  let stream = null, stop = false;
+  const close = () => { stop = true; if (stream) stream.getTracks().forEach((t) => t.stop()); box.remove(); };
+  box.querySelector('#scanX').onclick = close;
+  const say = (t) => { const m = box.querySelector('#scanMsg'); if (m) m.textContent = t; };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (e) { say('Kamera tidak bisa dibuka: izinkan akses kamera untuk Sapaku, atau pakai kode angka.'); return; }
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  const canvas = document.createElement('canvas');
+  const det = 'BarcodeDetector' in window ? new BarcodeDetector({ formats: ['qr_code'] }) : null;
+  while (!stop) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (stop || !video.videoWidth) continue;
+    let text = null;
+    try {
+      if (det) { const r = await det.detect(video); text = r[0]?.rawValue || null; }
+      else if (window.jsQR) {
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        const c = canvas.getContext('2d', { willReadFrequently: true });
+        c.drawImage(video, 0, 0);
+        const img = c.getImageData(0, 0, canvas.width, canvas.height);
+        text = window.jsQR(img.data, img.width, img.height)?.data || null;
+      }
+    } catch (_) { /* next frame */ }
+    if (!text) continue;
+    const info = parseLinkQr(text);
+    if (!info) { say('Ini bukan kode QR Sapaku untuk satu akun. Pakai kode dari menu Sambungkan HP di komputer.'); continue; }
+    say('Menyambung ke komputer…');
+    try {
+      stop = true;
+      await invoke('connect_ip', { addr: info.addr });
+      const p = await invoke('link_device', { host: info.host, code: info.code });
+      close();
+      await done(p);
+    } catch (e) { close(); err(e); }
+    return;
+  }
+}
+
+// Android app: no phone server here, so this menu links this phone to a computer.
+async function renderPhoneMobile() {
+  let own = [];
+  try { own = await invoke('own_devices'); } catch (_) { /* older core */ }
+  const nearby = [...S.peers.values()].filter((p) => p.online && !isOwn(p.id));
+  const sig = own.join() + nearby.map((p) => p.id + p.name).join() + (S.me?.account || '');
+  if (arguments[0] && sig === S.phoneSig) return;
+  S.phoneSig = sig;
+  const keep = { code: $('#lkIn')?.value || '', host: $('#lkHost')?.value || '' };
+  $('#phoneView').innerHTML = `<h2 data-drag>Sambungkan HP</h2><p class="lead">Jadikan HP ini satu akun dengan komputer Anda. Di komputer buka menu <b>Sambungkan HP</b>, lalu pindai kode QR-nya dari sini.</p><div class="form">${linkHtml(own, nearby)}</div>`;
+  if (keep.code && $('#lkIn')) $('#lkIn').value = keep.code;
+  if (keep.host && $('#lkHost')) $('#lkHost').value = keep.host;
+  bindLink();
+}
+
 // ---------- sambungkan HP (Sapaku Web) ----------
 async function renderPhone(poll) {
+  if (MOBILE) return renderPhoneMobile(poll);
   let st;
   try { st = await invoke('web_status'); } catch (e) {
     $('#phoneView').innerHTML = `<h2 data-drag>Sambungkan HP</h2><p class="lead">${esc(e)}</p>`;
@@ -1125,39 +1200,54 @@ async function renderPhone(poll) {
   }
   // Polling: redraw only when something changed, so nothing flickers.
   if (S.rejoin && (Date.now() > S.rejoin.until || !st.guests.some((g) => g.id === S.rejoin.id) || !st.enabled)) S.rejoin = null;
-  const sig = JSON.stringify(st) + (S.phoneUrl || '') + JSON.stringify(S.rejoin);
+  // One account: a phone that scans this QR becomes the same account as this computer.
+  const acct = S.phoneAcct !== false;
+  let own = [];
+  try { own = await invoke('own_devices'); } catch (_) { /* older core */ }
+  const nearby = [...S.peers.values()].filter((p) => p.online && !isOwn(p.id));
+  if (acct && st.enabled && (!S.linkCode || Date.now() - S.linkAt > 4 * 60 * 1000)) { try { S.linkCode = await invoke('link_start'); S.linkAt = Date.now(); } catch (_) { S.linkCode = ''; } }
+  const sig = JSON.stringify(st) + (S.phoneUrl || '') + JSON.stringify(S.rejoin) + acct + (S.linkCode || '') + own.join() + nearby.map((p) => p.id + p.name).join() + (S.lkShown || '');
   if (poll && sig === S.phoneSig) return;
   S.phoneSig = sig;
   if (!st.urls.includes(S.phoneUrl)) S.phoneUrl = st.urls[0] || '';
   const url = S.phoneUrl;
   let qr = st.qrSvg;
   const rj = S.rejoin && url ? url.replace(/\/\?k=.*/, '') + '/?r=' + S.rejoin.code : '';
+  const acctUrl = acct && S.linkCode && url ? `${url}&a=1&h=${S.me.id}&t=${S.me.tcpPort}&c=${S.linkCode}` : '';
   if (rj) { try { qr = await invoke('qr_svg', { text: rj }); } catch { qr = null; } }
+  else if (acctUrl) { try { qr = await invoke('qr_svg', { text: acctUrl }); } catch { qr = null; } }
   else if (url && url !== st.urls[0]) { try { qr = await invoke('qr_svg', { text: url }); } catch { qr = null; } }
+  const keep = { code: $('#lkIn')?.value || '', host: $('#lkHost')?.value || '' };
   const shown = url.replace(/\?k=.*/, '');
   const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div>${g.connected ? '' : `<button class="pb sec" data-rj="${g.id}" data-name="${esc(g.name)}">Masuk lagi</button>`}<button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
-  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
+  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya (di aplikasi Sapaku Android: Pindai QR di menu ini)', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
   $('#phoneView').innerHTML = `<div class="phone-wrap">
     <div class="phone-left">
       <div class="eyebrow">SAMBUNGKAN HP</div>
       <h2 data-drag>Pakai Sapaku di iPhone, tanpa instal</h2>
       <p class="lead">Arahkan kamera iPhone ke kode QR. Sapaku terbuka di Safari dan langsung bisa chat dan kirim file lewat komputer ini. Di HP lain tanpa aplikasi juga bisa.</p>
       <div class="psteps">${steps}</div>
+      <label class="toggle"><input type="checkbox" id="phoneAcct"${acct ? ' checked' : ''}><span class="tg"></span><span><b>Jadikan satu akun dengan komputer ini</b><span class="cs" style="display:block">HP yang memindai QR ikut memakai akun komputer ini: chat tersinkron dan orang lain melihat Anda sebagai satu kontak. Hati-hati: siapa pun yang memindai kode ini bisa membaca semua chat Anda. Kode sekali pakai. Matikan untuk HP tamu yang hanya menumpang chat.</span></span></label>
       <label class="toggle"><input type="checkbox" id="webOn"${st.enabled ? ' checked' : ''}><span class="tg"></span><span><b>Sapaku Web aktif</b><span class="cs" style="display:block">Matikan kalau tidak mau ada HP yang tersambung lewat komputer ini.</span></span></label>
       <div class="sec-label" style="padding-left:0">TERSAMBUNG LEWAT KOMPUTER INI</div>
       ${guests || '<div class="cs">Belum ada HP yang tersambung.</div>'}
+      ${linkHtml(own, nearby)}
       ${st.enabled && st.localUrl ? `<div class="cs" style="margin-top:10px">HP yang sudah masuk otomatis pindah ke alamat tetap <span class="mono selectable">${esc(st.localUrl.replace(/\/$/, ''))}</span>, jadi tetap tersambung walau alamat IP komputer ini berubah. Kalau HP tetap tidak bisa membuka Sapaku, ketuk Masuk lagi.</div>` : ''}
     </div>
     <div class="phone-right">
       ${st.enabled && url ? `<div class="qr">${qr || ''}<span class="scan"></span></div>
       ${rj ? `<div class="cs"><b>Masuk lagi untuk ${esc(S.rejoin.name)}</b><br>Pindai dengan HP itu. Nama, chat, dan file-nya tetap. Berlaku 15 menit, sekali pakai.</div>
       <div class="url mono selectable">Kode: ${esc(S.rejoin.code)}</div>
-      <button class="pb sec" id="rjDone">Kembali ke kode HP baru</button>` : `<div class="cs">Kode berganti setelah dipakai satu HP</div>
+      <button class="pb sec" id="rjDone">Kembali ke kode HP baru</button>` : `<div class="cs">${acctUrl ? 'Satu akun: kode berganti setelah dipakai satu HP atau setelah 5 menit' : 'Kode berganti setelah dipakai satu HP'}</div>
       <div class="url mono selectable">${esc(shown)}</div>`}
       ${st.urls.length > 1 ? `<select id="webUrl" aria-label="Alamat jaringan">${st.urls.map((u) => `<option value="${esc(u)}"${u === url ? ' selected' : ''}>${esc(u.replace(/^http:\/\//, '').replace(/[:/?].*/, ''))}</option>`).join('')}</select>` : ''}
       ${rj ? '' : '<button class="pb sec" id="webCode">Buat kode baru</button>'}` : `<div class="qr off">${st.enabled ? 'Komputer ini belum tersambung ke jaringan' : 'Sapaku Web sedang mati'}</div>`}
     </div>
   </div>`;
+  if (keep.code && $('#lkIn')) $('#lkIn').value = keep.code;
+  if (keep.host && $('#lkHost')) $('#lkHost').value = keep.host;
+  bindLink();
+  $('#phoneAcct').onchange = (e) => { S.phoneAcct = e.target.checked; renderPhone(); };
   const on = $('#webOn');
   on.onchange = async () => { try { await invoke('web_set_enabled', { enabled: on.checked }); renderPhone(); } catch (e) { err(e); } };
   if ($('#webCode')) $('#webCode').onclick = async () => { await invoke('web_new_code'); renderPhone(); toast('Kode baru', 'Kode QR lama tidak bisa dipakai lagi'); };
