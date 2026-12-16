@@ -357,6 +357,44 @@ fn stage_append(s: tauri::State<'_, AppState>, path: String, data: String) -> R<
     f.write_all(&bytes).map_err(err)
 }
 
+const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Writes the chat history (`scope`: "all", "public", "direct:<id>", "group:<id>") to a file.
+/// `path`: where the person chose to save it; without it the file goes into the download
+/// folder. `txt`: readable text instead of a `.sapaku` backup. Returns the path written.
+#[tauri::command]
+fn export_chats(s: tauri::State<'_, AppState>, scope: String, txt: bool, tz_min: i32, path: Option<String>) -> R<String> {
+    let (name, bytes) = s.node.export_file(&scope, txt, tz_min).map_err(|e| format!("{e:#}"))?;
+    let target = match path {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => {
+            let dir = s.node.download_dir();
+            std::fs::create_dir_all(&dir).map_err(err)?;
+            dir.join(name)
+        }
+    };
+    std::fs::write(&target, bytes).map_err(err)?;
+    Ok(target.display().to_string())
+}
+
+/// Default file name for the save dialog.
+#[tauri::command]
+fn export_name(s: tauri::State<'_, AppState>, scope: String, txt: bool) -> R<String> {
+    s.node.export_file(&scope, txt, 0).map(|(n, _)| n).map_err(|e| format!("{e:#}"))
+}
+
+/// Merges a `.sapaku` file into this device's history. Error text `akun-lain:<name>`: the file
+/// belongs to another account; call again with `allow_other` once the person confirms.
+#[tauri::command]
+fn import_chats(s: tauri::State<'_, AppState>, path: String, allow_other: bool) -> R<chat_core::ImportReport> {
+    let meta = std::fs::metadata(&path).map_err(err)?;
+    if meta.len() > MAX_BACKUP_BYTES {
+        return Err("File terlalu besar".into());
+    }
+    let bytes = std::fs::read(&path).map_err(err)?;
+    s.node.import_backup(&bytes, allow_other).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn platform() -> &'static str {
     if cfg!(target_os = "android") {
@@ -553,6 +591,9 @@ pub fn run() {
             qr_svg,
             stage_begin,
             stage_append,
+            export_chats,
+            export_name,
+            import_chats,
             platform,
             open_file,
             set_bar_theme,

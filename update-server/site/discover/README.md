@@ -1,3 +1,6 @@
+> **Sekarang daftar diatur lewat halaman admin** (lihat `update-server/admin/README.md`).
+> File `discover.json` statis di folder ini hanya cadangan kalau layanan admin tidak bisa dihubungi.
+
 # Menu "Aplikasi lain" (Discover)
 
 Aplikasi Sapaku (Mac, Windows, Android, HP web) mengambil `../discover.json` dari
