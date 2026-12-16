@@ -121,7 +121,12 @@ impl Store {
              CREATE TABLE IF NOT EXISTS group_outbox(
                msg_id TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(msg_id, member));
              -- v0.1.14: names of contacts that came from an imported backup (no key yet).
-             CREATE TABLE IF NOT EXISTS contact_names(id TEXT PRIMARY KEY, name TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS contact_names(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             -- v0.1.16: which account (public key) each contact device belongs to, messages still
+             -- to be sent to another device of a contact, and when we last synced with my own devices.
+             CREATE TABLE IF NOT EXISTS peer_accounts(peer TEXT PRIMARY KEY, account BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS fanout(msg_id TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(msg_id, target));
+             CREATE TABLE IF NOT EXISTS sync_state(peer TEXT PRIMARY KEY, last_sync INTEGER NOT NULL);",
         )?;
         Ok(Self { db })
     }
@@ -276,6 +281,74 @@ impl Store {
         };
         out.reverse();
         Ok(out)
+    }
+
+    /// Latest `limit` direct messages with any of `peers` (several devices of one person), oldest first.
+    pub fn history_multi(&self, peers: &[Uuid], limit: usize) -> Result<Vec<ChatMessage>> {
+        if peers.len() == 1 {
+            return self.history(Some(peers[0]), limit);
+        }
+        let list = peers.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(",");
+        let mut out = self.select(&format!("room='direct' AND peer IN ({list}) ORDER BY ts DESC LIMIT ?1"), params![limit as i64])?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Messages with `ts >= since`, oldest first.
+    pub fn messages_since(&self, since: i64) -> Result<Vec<ChatMessage>> {
+        self.select("ts>=?1 ORDER BY ts", params![since])
+    }
+
+    pub fn set_peer_account(&self, peer: Uuid, account: &[u8; 32]) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO peer_accounts(peer, account) VALUES (?1,?2) ON CONFLICT(peer) DO UPDATE SET account=excluded.account",
+            params![peer.to_string(), account.to_vec()],
+        )?;
+        Ok(())
+    }
+
+    pub fn peer_account(&self, peer: Uuid) -> Result<Option<[u8; 32]>> {
+        let v: Option<Vec<u8>> =
+            self.db.query_row("SELECT account FROM peer_accounts WHERE peer=?1", params![peer.to_string()], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|v| v.try_into().ok()))
+    }
+
+    /// Every known device of the account `account`.
+    pub fn peers_of_account(&self, account: &[u8; 32]) -> Result<Vec<Uuid>> {
+        let mut st = self.db.prepare("SELECT peer FROM peer_accounts WHERE account=?1")?;
+        let rows = st.query_map(params![account.to_vec()], |r| r.get::<_, String>(0))?;
+        Ok(rows.flatten().filter_map(|s| s.parse().ok()).collect())
+    }
+
+    pub fn last_sync(&self, peer: Uuid) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT last_sync FROM sync_state WHERE peer=?1", params![peer.to_string()], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    pub fn set_last_sync(&self, peer: Uuid, ts: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO sync_state(peer, last_sync) VALUES (?1,?2) ON CONFLICT(peer) DO UPDATE SET last_sync=excluded.last_sync",
+            params![peer.to_string(), ts],
+        )?;
+        Ok(())
+    }
+
+    pub fn fanout_add(&self, msg_id: Uuid, target: Uuid) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO fanout(msg_id, target) VALUES (?1,?2)", params![msg_id.to_string(), target.to_string()])?;
+        Ok(())
+    }
+
+    pub fn fanout_done(&self, msg_id: Uuid, target: Uuid) -> Result<()> {
+        self.db.execute("DELETE FROM fanout WHERE msg_id=?1 AND target=?2", params![msg_id.to_string(), target.to_string()])?;
+        Ok(())
+    }
+
+    /// Messages still waiting to go to `target` (another device of a contact I wrote to).
+    pub fn fanout_for(&self, target: Uuid) -> Result<Vec<ChatMessage>> {
+        self.select("id IN (SELECT msg_id FROM fanout WHERE target=?1) ORDER BY ts", params![target.to_string()])
     }
 
     /// Latest `limit` messages of a group, oldest first.

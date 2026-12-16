@@ -84,11 +84,22 @@ pub enum Wire {
     GroupInfo { group_id: Uuid, name: String, admin: Uuid, members: Vec<Uuid>, rev: i64 },
     /// A message in a group, sent by its writer to each member directly.
     GroupChat { group_id: Uuid, msg_id: Uuid, ts: i64, text: String, reply_to: Option<Uuid> },
+    /// "This device belongs to account `account`": a signature by the account key over this
+    /// device's id and Noise key. Sent after Hello to peers with `Caps >= 3`.
+    AccountClaim { account: [u8; 32], sig: Vec<u8> },
+    /// A new device asks to join my account; `proof` comes from the code shown on my screen.
+    LinkRequest { proof: [u8; 32] },
+    /// The code was right: the account key, for the new device to adopt.
+    LinkGrant { secret: [u8; 32] },
+    /// The code was wrong or expired.
+    LinkDeny,
+    /// A chunk of JSON (`SyncPayload`) copied from another device of my own account.
+    SyncBatch { data: Vec<u8> },
 }
 
 /// Features this version adds on top of `PROTO_VERSION` (see [`Wire::Caps`]).
-/// 1: replies, read receipts, delete. 2: groups.
-pub const CAPS_LEVEL: u16 = 2;
+/// 1: replies, read receipts, delete. 2: groups. 3: accounts (linked devices).
+pub const CAPS_LEVEL: u16 = 3;
 
 pub fn encode<T: Serialize>(v: &T) -> anyhow::Result<Vec<u8>> {
     Ok(postcard::to_stdvec(v)?)

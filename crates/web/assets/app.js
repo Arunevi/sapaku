@@ -55,14 +55,20 @@ const listTime = (ts) => {
 const fmtSize = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
 const extOf = (n) => { const e = (n.split('.').pop() || '').toUpperCase(); return e && e !== n.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
 const isImg = (n) => /\.(jpe?g|png|gif|webp|heic)$/i.test(n);
-const keyOf = (m) => (m.room === 'group' ? 'g:' + m.group : m.room === 'public' ? PUBLIC : m.peer);
+// Linked devices: devices with the same account are one person (my own ones are hidden).
+const accOf = (id) => S.peers.get(id)?.account || null;
+const isOwn = (id) => !!S.me && !!accOf(id) && accOf(id) === S.me.account;
+const devicesOf = (id) => { const a = accOf(id); return !a || isOwn(id) ? [id] : [...S.peers.values()].filter((p) => p.account === a).map((p) => p.id); };
+const canon = (id) => { const d = devicesOf(id); return d.length > 1 ? d.slice().sort()[0] : id; };
+const anyOnline = (id) => devicesOf(id).some((d) => S.peers.get(d)?.online);
+const keyOf = (m) => (m.room === 'group' ? 'g:' + m.group : m.room === 'public' ? PUBLIC : canon(m.peer));
 const isGroup = (k) => typeof k === 'string' && k.startsWith('g:');
 const gid = (k) => k.slice(2);
 const groupOf = (k) => S.groups.get(gid(k));
 const groupAv = (sm) => `<span class="av${sm ? ' sm' : ''} grp">${ICON.group}</span>`;
 const chatName = (k) => (k === PUBLIC ? 'Ruang Umum' : isGroup(k) ? groupOf(k)?.name || 'Grup' : peerName(k));
 const peerName = (id) => (S.me && id === S.me.id ? 'Kamu' : S.peers.get(id)?.name || 'Tidak dikenal');
-const peerSt = (p) => (p && p.online ? p.status : 'offline');
+const peerSt = (p) => (p && anyOnline(p.id) ? p.status : 'offline');
 const photoOf = (id) => (S.me && id === S.me.id ? S.me.photo : S.peers.get(id)?.photo) || '';
 const avatar = (id, name, st, sm) => {
   const ph = photoOf(id);
@@ -201,6 +207,21 @@ function loadHistory(k) {
   return isGroup(k) ? call('groupHistory', { id: gid(k), limit: 200 }) : call('history', { peer: k === PUBLIC ? null : k, limit: 200 });
 }
 
+// My account changed or chats arrived from another of my devices: load them again.
+let reloadTimer = null;
+function reloadAll(fresh) {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => {
+    try {
+      S.me = await call('profile', { name: S.me.name });
+      const keys = [PUBLIC, ...[...S.peers.keys()].filter((i) => !isOwn(i) && canon(i) === i), ...[...S.groups.keys()].map((id) => 'g:' + id)];
+      S.msgs = new Map();
+      await Promise.all(keys.map(async (k) => { try { S.msgs.set(k, await loadHistory(k)); } catch {} }));
+      renderAll();
+      if (fresh) toast('Chat tersinkron', `${fresh} pesan baru dari perangkat kamu yang lain`);
+    } catch {}
+  }, 400);
+}
 function onCore(ev) {
   switch (ev.type) {
     case 'group': {
@@ -216,6 +237,7 @@ function onCore(ev) {
       break;
     }
     case 'signal': calls.onSignal(ev.peer, ev.data); break;
+    case 'account': case 'synced': reloadAll(ev.type === 'synced' ? ev.newMessages : 0); break;
     case 'peer': {
       const before = S.peers.get(ev.id);
       S.peers.set(ev.id, ev);
@@ -310,10 +332,10 @@ document.addEventListener('visibilitychange', () => { if (S.active && !document.
 const unread = (k) => (S.msgs.get(k) || []).filter((m) => !m.mine && m.ts > (S.lastRead[k] || 0)).length;
 
 // ---------- list ----------
-const live = (c) => (c.public ? true : c.g ? !c.g.left : !!c.p?.online);
+const live = (c) => (c.public ? true : c.g ? !c.g.left : !!(c.p && anyOnline(c.p.id)));
 function chats() {
   const out = [{ key: PUBLIC, name: 'Ruang Umum', sub: 'Semua orang di jaringan', public: true }];
-  for (const p of S.peers.values()) out.push({ key: p.id, name: p.name, p });
+  for (const p of S.peers.values()) if (!isOwn(p.id) && canon(p.id) === p.id) out.push({ key: p.id, name: p.name, p });
   for (const g of S.groups.values()) out.push({ key: 'g:' + g.id, name: g.name, g, sub: g.left ? 'Kamu sudah keluar' : `${g.members.length} anggota` });
   for (const c of out) {
     const arr = S.msgs.get(c.key) || [];
@@ -902,6 +924,7 @@ function renderMe() {
     <div class="card up"><div style="display:flex;gap:14px;align-items:center">${avatar(S.me.id, S.me.name, 'online')}<div><div style="font-size:18px;font-weight:800">${esc(S.me.name)}</div><div class="kv">Lewat komputer <b>${esc(S.host)}</b></div></div></div></div>
     <div class="card up d1"><h3>NAMA</h3><form class="field" id="nameF"><label for="meName" class="sr">Nama</label><input id="meName" maxlength="48" value="${esc(S.me.name)}" autocapitalize="words" enterkeyhint="done"><button class="btn sm" type="submit">Simpan</button></form></div>
     <div class="card up d2"><h3>TAMPILAN</h3><div class="seg">${seg('auto', 'Otomatis')}${seg('light', 'Terang')}${seg('dark', 'Gelap')}</div></div>
+    <div class="card up d3" id="linkCard"><h3>SATU AKUN</h3><div class="kv">Tautkan perangkat ini dengan perangkat Kamu yang lain supaya chat tersinkron dan orang lain melihat Kamu sebagai satu kontak. Jalan saat semuanya berada di jaringan yang sama.</div><div id="linkBody" class="kv" style="margin-top:10px">…</div></div>
     <div class="card up d3"><h3>CADANGAN CHAT</h3><div class="kv">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke Sapaku ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="exportAll">Ekspor semua</button><button class="btn sm" id="importBtn">Impor…</button></div></div>
     ${standalone() ? '' : `<div class="card up d3"><h3>PASANG DI LAYAR UTAMA</h3><div class="kv">Di Safari, ketuk <b>Bagikan</b> lalu <b>Tambah ke Layar Utama</b>. Sapaku akan terbuka layar penuh seperti aplikasi.</div></div>`}
     <div class="card up d4"><h3>TENTANG</h3><div class="kv">Sapaku Web jalan lewat aplikasi Sapaku di komputer <b>${esc(S.host)}</b>. Kalau komputer itu mati atau Sapaku ditutup, kamu ikut offline.</div><div style="margin-top:12px"><button class="btn sm danger" id="logoutBtn">Keluar dari perangkat ini</button></div></div>`;
@@ -910,6 +933,7 @@ function renderMe() {
     try { S.me = await call('profile', { name: $('#meName').value }); toast('Tersimpan', 'Nama diperbarui'); renderMe(); } catch (er) { fail(er); }
   };
   $('#meView').querySelectorAll('[data-theme]').forEach((b) => (b.onclick = () => setTheme(b.dataset.theme)));
+  renderLink();
   $('#exportAll').onclick = () => exportChats('all', false);
   $('#importBtn').onclick = importChats;
   $('#logoutBtn').onclick = async () => {
@@ -917,6 +941,28 @@ function renderMe() {
     try { await fetch('/api/logout', { method: 'POST' }); } catch {}
     localStorage.removeItem('lastRead');
     location.replace('/');
+  };
+}
+
+async function renderLink() {
+  const box = $('#linkBody');
+  if (!box) return;
+  let own = [];
+  try { own = await call('ownDevices'); } catch {}
+  const nearby = [...S.peers.values()].filter((p) => p.online && !isOwn(p.id));
+  box.innerHTML = `${own.length ? `<div>Tertaut: ${own.map((i) => `<b>${esc(S.peers.get(i)?.name || 'Perangkat lain')}</b>`).join(', ')}.</div>` : '<div>Belum ada perangkat lain yang tertaut.</div>'}
+    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" id="lkShow">Tampilkan kode</button><b id="lkCode" style="font-size:20px;letter-spacing:3px"></b></div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><select id="lkHost">${nearby.length ? nearby.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">Tidak ada perangkat terlihat</option>'}</select><input id="lkIn" inputmode="numeric" maxlength="6" placeholder="Kode 6 angka" style="width:130px"><button class="btn sm" id="lkJoin"${nearby.length ? '' : ' disabled'}>Gabung</button></div>
+    <div style="margin-top:8px">Di perangkat A ketuk "Tampilkan kode". Di perangkat B pilih A, ketik kodenya, lalu Gabung. Kode berlaku 5 menit.</div>
+    ${own.length ? '<div style="margin-top:10px"><button class="btn sm danger" id="lkLeave">Lepas dari akun</button></div>' : ''}`;
+  $('#lkShow').onclick = async () => { try { const c = await call('linkStart'); $('#lkCode').textContent = c.slice(0, 3) + ' ' + c.slice(3); } catch (e) { fail(e); } };
+  $('#lkJoin').onclick = async () => {
+    const b = $('#lkJoin'); b.disabled = true;
+    try { S.me = await call('link', { peer: $('#lkHost').value, text: $('#lkIn').value }, 20000); toast('Tertaut', 'Chat sedang disinkronkan'); reloadAll(0); } catch (e) { fail(e); b.disabled = false; }
+  };
+  if ($('#lkLeave')) $('#lkLeave').onclick = async () => {
+    if (!confirm('Lepas perangkat ini dari akun? Chat yang sudah tersinkron tetap ada.')) return;
+    try { S.me = await call('unlink'); toast('Terlepas', 'Kembali menjadi akun sendiri'); reloadAll(0); } catch (e) { fail(e); }
   };
 }
 

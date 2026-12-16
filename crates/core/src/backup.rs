@@ -218,25 +218,36 @@ impl Store {
 
     /// Everything in `scope` as a backup. `me`: my id and name.
     pub fn export(&self, me: (Uuid, String), scope: &Scope, now_ms: i64) -> Result<Backup> {
+        self.export_since(me, scope, now_ms, 0)
+    }
+
+    /// Like [`export`](Self::export), only messages with `ts >= since`.
+    pub fn export_since(&self, me: (Uuid, String), scope: &Scope, now_ms: i64, since: i64) -> Result<Backup> {
         let filter = match scope {
             Scope::All => "1=1".to_string(),
             Scope::Direct(p) => format!("room='direct' AND peer='{p}'"),
             Scope::Public => "room='public'".to_string(),
             Scope::Group(g) => format!("room='group' AND grp='{g}'"),
         };
-        let msgs = self.select(&format!("{filter} ORDER BY ts"), [])?;
+        let msgs = self.select(&format!("({filter}) AND ts>={since} ORDER BY ts"), [])?;
+        self.backup_of(me, scope, msgs, now_ms, true)
+    }
+
+    /// A backup holding exactly `msgs` (plus the contacts and groups they need). `whole`:
+    /// for `Scope::All`, also every known contact and group.
+    pub fn backup_of(&self, me: (Uuid, String), scope: &Scope, msgs: Vec<crate::store::ChatMessage>, now_ms: i64, whole: bool) -> Result<Backup> {
         let names = self.all_names()?;
         let mut group_ids: HashSet<Uuid> = msgs.iter().filter_map(|m| m.group).collect();
         if let Scope::Group(g) = scope {
             group_ids.insert(*g);
         }
-        let groups: Vec<Group> = self.groups()?.into_iter().filter(|g| group_ids.contains(&g.id) || matches!(scope, Scope::All)).collect();
+        let groups: Vec<Group> = self.groups()?.into_iter().filter(|g| group_ids.contains(&g.id) || (whole && matches!(scope, Scope::All))).collect();
         // Contacts: everyone who wrote or is addressed in these messages, plus group members.
         let mut ids: HashSet<Uuid> = msgs.iter().filter(|m| m.peer != me.0).map(|m| m.peer).collect();
         for g in &groups {
             ids.extend(g.members.iter().copied().chain([g.admin]).filter(|i| *i != me.0));
         }
-        if matches!(scope, Scope::All) {
+        if whole && matches!(scope, Scope::All) {
             ids.extend(names.keys().copied().filter(|i| *i != me.0));
         }
         let mut contacts: Vec<BackupContact> =

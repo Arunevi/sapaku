@@ -1,5 +1,6 @@
 //! Core of the LAN chat app: discovery, encrypted chat and file transfer. No UI code.
 
+pub mod account;
 pub mod backup;
 pub mod node;
 pub mod proto;
