@@ -99,6 +99,11 @@ const calls = window.SapakuCall({
   name: (id) => peerName(id),
   avatar: (id) => avatar(id, peerName(id)),
   online: (id) => !!S.peers.get(id)?.online,
+  self: () => S.me?.id || '',
+  groupMembers: (gid) => S.groups.get(gid)?.members || [],
+  groupName: (gid) => S.groups.get(gid)?.name || 'Grup',
+  // A group call started or ended: show or hide "Gabung panggilan" in that group's header.
+  ongoingChanged: (gid) => { if (S.active === 'g:' + gid) renderHead(); },
   toast: (title, body, kind) => toast(title, body, kind === 'info' ? 'ok' : kind),
   notify: (title, body) => { if (!ANDROID) { chime(); notify(title, body); } },
 });
@@ -390,8 +395,9 @@ function renderHead() {
     const on = g.members.filter((m) => m !== me && S.peers.get(m)?.online).length;
     const names = g.members.filter((m) => m !== me).map((m) => peerName(m).split(' ')[0]);
     const sub = g.left ? 'Anda sudah tidak ada di grup ini' : `${g.members.length} anggota · ${on} online · Anda${names.length ? ', ' + names.slice(0, 4).join(', ') + (names.length > 4 ? ', …' : '') : ''}`;
-    $('#chatHead').innerHTML = `${backBtn()}${groupAv()}<button class="meta gmeta" id="groupInfoBtn" title="Info grup"><h2>${esc(g.name)}${prefOf(key).mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : ''}</h2><div class="sub">${esc(sub)}</div></button>${moreBtn()}`;
+    $('#chatHead').innerHTML = `${backBtn()}${groupAv()}<button class="meta gmeta" id="groupInfoBtn" title="Info grup"><h2>${esc(g.name)}${prefOf(key).mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : ''}</h2><div class="sub">${esc(sub)}</div></button>${g.left ? '' : calls.buttons('ib', gid(key))}${moreBtn()}`;
     $('#groupInfoBtn').onclick = () => openGroupInfo(gid(key));
+    bindCalls(key);
     bindBack();
     bindMore(key);
     return;
@@ -404,8 +410,13 @@ function renderHead() {
   $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, peerName(key), peerSt(p))}<div class="meta"><h2>${esc(peerName(key))}${marks}</h2><div class="sub"><span>${real}${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div>${calls.buttons('ib')}<button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>${moreBtn()}`;
   $('#headAttach').onclick = pickFiles;
   bindMore(key);
-  $('#chatHead').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(key, b.dataset.call === 'video'); });
+  bindCalls(key);
   bindBack();
+}
+// Telpon / video call buttons in the header (one to one or group), and "Gabung panggilan".
+function bindCalls(key) {
+  $('#chatHead').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => (isGroup(key) ? calls.startGroup(gid(key), b.dataset.call === 'video') : calls.start(key, b.dataset.call === 'video')); });
+  $('#chatHead').querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => calls.joinOngoing(b.dataset.join); });
 }
 // ---------- chat menu: nickname, star, mute (only on this device) ----------
 const moreBtn = () => `<button class="ib" id="headMore" aria-label="Pilihan chat" title="Pilihan chat" aria-haspopup="menu">${ICON.more}</button>`;

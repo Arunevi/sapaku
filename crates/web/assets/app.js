@@ -100,8 +100,12 @@ const fail = (e) => toast('Gagal', String(e && e.message ? e.message : e), { bad
 const calls = window.SapakuCall({
   send: (peer, obj) => call('signal', { peer, text: JSON.stringify(obj) }),
   name: (id) => S.peers.get(id)?.name || 'Tidak dikenal',
-  avatar: (id) => avatar(id, S.peers.get(id)?.name),
+  avatar: (id) => avatar(id, peerName(id)),
   online: (id) => !!S.peers.get(id)?.online,
+  self: () => S.me?.id || '',
+  groupMembers: (gid) => S.groups.get(gid)?.members || [],
+  groupName: (gid) => S.groups.get(gid)?.name || 'Grup',
+  ongoingChanged: (gid) => { if (S.active === 'g:' + gid) renderHead(); },
   toast: (t1, t2, kind) => toast(t1, t2, { bad: kind === 'bad', ms: 5000 }),
   hostName: () => S.host,
   // Microphone and camera need HTTPS: open the computer's HTTPS page, still signed in.
@@ -508,8 +512,10 @@ function renderHead() {
   msgEl.disabled = out;
   msgEl.placeholder = out ? 'Kamu sudah keluar dari grup ini' : 'Tulis pesan…';
   $('#attachBtn').hidden = k === PUBLIC || isGroup(k);
-  $('#callBtns').innerHTML = k === PUBLIC || isGroup(k) ? '' : calls.buttons('ib');
-  $('#callBtns').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(k, b.dataset.call === 'video'); });
+  const gl = isGroup(k) && groupOf(k)?.left;
+  $('#callBtns').innerHTML = k === PUBLIC || gl ? '' : isGroup(k) ? calls.buttons('ib', gid(k)) : calls.buttons('ib');
+  $('#callBtns').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => (isGroup(k) ? calls.startGroup(gid(k), b.dataset.call === 'video') : calls.start(k, b.dataset.call === 'video')); });
+  $('#callBtns').querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => calls.joinOngoing(b.dataset.join); });
 }
 
 function items(k) {

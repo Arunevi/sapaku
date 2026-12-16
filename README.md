@@ -8,6 +8,7 @@ Aplikasi desktop untuk chat dan kirim file di jaringan lokal (LAN), tanpa server
 - Semua lalu lintas terenkripsi dengan Noise XX (X25519 + ChaCha20-Poly1305), port TCP `47701`.
 - Riwayat chat tersimpan lokal (SQLite). Mode terang/gelap.
 - **Sapaku Web** untuk iPhone (dan HP lain tanpa aplikasi): menu **Sambungkan HP** menampilkan kode QR. HP membuka Sapaku di Safari lewat komputer ini (HTTP + WebSocket di port `47710`), bisa dipasang ke Layar Utama, dan muncul ke orang lain sebagai orang tersendiri.
+- **Telepon dan video call**, satu lawan satu atau **grup (sampai 16 orang)**, langsung antar perangkat lewat WebRTC (tanpa server). Setiap orang tersambung ke setiap orang lain (mesh), jadi kualitas video turun otomatis saat peserta bertambah. Ada **bagikan layar** (Mac dan Windows; HP dan Android hanya bisa melihat). Orang yang belum mengangkat masih bisa **Gabung panggilan** dari header grup. Sinyal memakai `Wire::Signal` yang sudah ada, jadi tidak ada wire message baru.
 - Update sekali klik dari `https://sapaku.temuhati.site/update/latest.json`.
 
 ## Struktur
