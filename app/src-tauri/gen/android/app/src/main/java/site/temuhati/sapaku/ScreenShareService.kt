@@ -65,7 +65,7 @@ class ScreenShareService : Service() {
       val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
       ServiceCompat.startForeground(this, ID, notification(), type)
       val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-      val p = mpm.getMediaProjection(code, data)
+      val p = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("izin layar tidak berlaku")
       projection = p
       // Android 14+: wajib didaftarkan sebelum membuat layar virtual.
       p.registerCallback(object : MediaProjection.Callback() {
