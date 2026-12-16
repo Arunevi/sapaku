@@ -24,6 +24,9 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
   mute: '<svg viewBox="0 0 24 24"><path d="M9 5.5A6 6 0 0 1 18 10v3l2 3H8M6 10v3l-2 3h4M10 20a2 2 0 0 0 4 0M3 3l18 18"/></svg>',
   pen: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
+  reply: '<svg viewBox="0 0 24 24"><path d="M10 8 5 12l5 4M5 12h9a5 5 0 0 1 5 5v1"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
 };
 const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
@@ -42,6 +45,8 @@ const S = {
   typing: new Map(), // key -> Map(peerId -> timeout)
   rendered: new Set(), // ids already drawn in the timeline (only new ones animate)
   search: '',
+  replyTo: null, // { key, id } while answering a message
+  found: [], // message search results for the contact list
   theme: localStorage.getItem('theme') || 'system',
   upd: { state: 'none' },
   downloadDir: '',
@@ -183,7 +188,7 @@ function lastOf(key) {
   if (t && (!m || t.ts > m.ts)) return { text: (t.direction === 'out' ? 'Anda: ' : '') + 'File · ' + t.name, ts: t.ts };
   if (!m) return { text: key === PUBLIC ? 'Pesan untuk semua orang di LAN' : '', ts: 0 };
   const who = m.mine ? 'Anda: ' : key === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
-  return { text: who + m.text.replace(/\s+/g, ' '), ts: m.ts };
+  return { text: who + (m.deleted ? 'Pesan dihapus' : m.text.replace(/\s+/g, ' ')), ts: m.ts };
 }
 function typingNames(key) {
   const t = S.typing.get(key);
@@ -219,6 +224,15 @@ function renderContacts() {
     h += `<div class="sec-label">OFFLINE · ${offline.length}</div>`;
     h += offline.map((p) => row(p, ' off')).join('');
   }
+  if (q.length >= 2 && S.found.length) {
+    h += `<div class="sec-label">PESAN · ${S.found.length}</div>`;
+    h += S.found.map((m) => {
+      const key = keyOf(m);
+      const name = key === PUBLIC ? 'Ruang Umum' : peerName(key);
+      const who = m.mine ? 'Anda: ' : key === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
+      return `<button class="ci found" data-key="${esc(key)}" data-mid="${m.id}">${key === PUBLIC ? `<span class="av public">${ICON.mega}</span>` : avatar(key, name)}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span><span class="tm">${dayShort(m.ts)}</span></span><span class="r1"><span class="pv">${esc(who)}${hiText(m.text, q)}</span></span></span></button>`;
+    }).join('');
+  } else if (q.length >= 2 && !peers.length) h += `<div class="empty-list">Tidak ada orang atau pesan yang cocok dengan "${esc(S.search.trim())}".</div>`;
   $('#contacts').innerHTML = h;
   updateBadge();
   const n = [...S.peers.values()].filter((p) => p.online).length + 1;
@@ -238,9 +252,39 @@ $('#contacts').onclick = (e) => {
   const g = e.target.closest('[data-goto]');
   if (g) { e.preventDefault(); setView(g.dataset.goto); return; }
   const b = e.target.closest('.ci');
-  if (b) openChat(b.dataset.key);
+  if (b) openChat(b.dataset.key).then(() => { if (b.dataset.mid) jumpTo(b.dataset.mid); });
 };
-$('#q').oninput = (e) => { S.search = e.target.value; renderContacts(); };
+let searchTimer = null;
+$('#q').oninput = (e) => {
+  S.search = e.target.value;
+  renderContacts();
+  clearTimeout(searchTimer);
+  const q = S.search.trim();
+  if (q.length < 2) { S.found = []; return; }
+  searchTimer = setTimeout(async () => {
+    try { S.found = await invoke('search_messages', { q }); } catch { S.found = []; }
+    if (S.search.trim() === q) renderContacts();
+  }, 250);
+};
+// A few characters around the match, the match itself marked.
+function hiText(text, q) {
+  const t = text.replace(/\s+/g, ' ');
+  const i = t.toLowerCase().indexOf(q);
+  if (i < 0) return esc(t);
+  const from = Math.max(0, i - 24);
+  return (from ? '…' : '') + esc(t.slice(from, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length, i + q.length + 80));
+}
+function dayShort(ts) {
+  const d = new Date(ts), now = new Date();
+  return d.toDateString() === now.toDateString() ? hhmm(ts) : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+}
+// Scroll to a message in the open chat and make it light up for a moment.
+function jumpTo(id) {
+  const el = document.querySelector(`#timeline [data-mid="${id}"]`);
+  if (!el) { toast('Pesan lama', 'Pesan itu tidak ada di riwayat yang dimuat.', 'info'); return; }
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
 
 // ---------- chat ----------
 // ---------- phone navigation ----------
@@ -266,6 +310,7 @@ window.addEventListener('popstate', () => {
 const chatVisible = (key) => key === S.active && S.view === 'chat' && (!MOBILE || document.body.classList.contains('m-open')) && !document.hidden && document.hasFocus();
 
 async function openChat(key, show = true) {
+  if (S.active !== key) setReply(null);
   S.active = key;
   if (show) { S.unread.delete(key); if (ANDROID) invoke('mobile', { cmd: 'clearNotif', args: { key } }).catch(() => {}); }
   setView('chat');
@@ -287,7 +332,19 @@ async function openChat(key, show = true) {
   $('#attachBtn').hidden = key === PUBLIC;
   $('#composerHint').textContent = key === PUBLIC ? 'Enter untuk kirim · pesan diterima semua orang yang sedang online' : 'Enter untuk kirim · Shift+Enter baris baru · seret file ke sini';
   if (!MOBILE) $('#msg').focus();
+  markRead();
 }
+// Tell the other person their messages were read, while the chat is really on screen.
+function markRead() {
+  const key = S.active;
+  if (!key || key === PUBLIC || !chatVisible(key)) return;
+  if (!(S.msgs.get(key) || []).some((m) => !m.mine && !m.read && !m.deleted)) return;
+  invoke('mark_read', { peer: key }).then((n) => {
+    if (n) (S.msgs.get(key) || []).forEach((m) => { if (!m.mine) m.read = true; });
+  }).catch(() => {});
+}
+window.addEventListener('focus', markRead);
+document.addEventListener('visibilitychange', markRead);
 function renderHead() {
   const key = S.active;
   if (key === PUBLIC) {
@@ -407,10 +464,28 @@ function itemHtml(it, animate) {
   const m = it.m;
   const pub = S.active === PUBLIC && !m.mine;
   const meta = msgMeta(m);
-  return `<div class="mrow${m.mine ? ' mine' : ''}${animate ? ' anim' : ''}" data-mid="${m.id}">${pub ? avatar(m.peer, peerName(m.peer), null, true) : ''}<div class="bub">${pub ? `<div class="who" style="color:${colorOf(m.peer)}">${esc(peerName(m.peer))}</div>` : ''}${esc(m.text)}<span class="tm">${meta}</span></div></div>`;
+  const body = m.deleted ? `<span class="gone">${m.mine ? 'Anda menghapus pesan ini' : 'Pesan ini dihapus'}</span>` : esc(m.text);
+  const act = m.deleted ? '' : `<button class="mact" data-mact="${m.id}" aria-label="Pilihan pesan" title="Pilihan pesan">${ICON.more}</button>`;
+  return `<div class="mrow${m.mine ? ' mine' : ''}${animate ? ' anim' : ''}" data-mid="${m.id}">${pub ? avatar(m.peer, peerName(m.peer), null, true) : ''}<div class="bub">${pub ? `<div class="who" style="color:${colorOf(m.peer)}">${esc(peerName(m.peer))}</div>` : ''}${m.replyTo && !m.deleted ? quoteHtml(m.replyTo) : ''}${body}<span class="tm">${meta}</span></div>${act}</div>`;
+}
+// The message a reply answers, looked up in this chat (or fetched once).
+const quoteCache = new Map();
+function findMsg(id) {
+  for (const l of S.msgs.values()) { const m = l.find((x) => x.id === id); if (m) return m; }
+  return quoteCache.get(id);
+}
+function quoteHtml(id) {
+  const q = findMsg(id);
+  if (q === undefined) {
+    quoteCache.set(id, null);
+    invoke('get_message', { id }).then((m) => { quoteCache.set(id, m); if (m && S.view === 'chat') renderTimeline(); }).catch(() => {});
+  }
+  const who = !q ? '' : q.mine ? 'Anda' : peerName(q.peer);
+  const text = !q ? 'Pesan tidak tersedia' : q.deleted ? 'Pesan dihapus' : q.text.replace(/\s+/g, ' ').slice(0, 160);
+  return `<div class="quote" data-jump="${id}"${q ? ` style="--qc:${q.mine ? 'var(--acc)' : colorOf(q.peer)}"` : ''}>${who ? `<b>${esc(who)}</b>` : ''}<span>${esc(text)}</span></div>`;
 }
 // "Menunggu" = the other person is away; the message goes out once they are back online.
-const msgMeta = (m) => hhmm(m.ts) + (m.mine ? (m.delivered ? ' · Terkirim' : m.room === 'direct' && Date.now() - m.ts > 8000 ? ' · Menunggu' : ' · Mengirim…') : '');
+const msgMeta = (m) => hhmm(m.ts) + (m.mine && !m.deleted ? (m.read ? ' · Dibaca' : m.delivered ? ' · Terkirim' : m.room === 'direct' && Date.now() - m.ts > 8000 ? ' · Menunggu' : ' · Mengirim…') : '');
 function renderTimeline(jump) {
   if (S.view !== 'chat') return;
   const tl = $('#timeline');
@@ -440,7 +515,83 @@ function patchTransfer(t) {
   else if (S.view === 'chat' && t.peer === S.active) renderTimeline();
   if (S.view === 'transfers') renderTransfers();
 }
-$('#timeline').onclick = transferAction;
+$('#timeline').onclick = (e) => {
+  const q = e.target.closest('[data-jump]');
+  if (q) return jumpTo(q.dataset.jump);
+  const a = e.target.closest('[data-mact]');
+  if (a) { e.stopPropagation(); return openMsgMenu(a.dataset.mact, a); }
+  transferAction(e);
+};
+// Right click on a computer, long press on a phone.
+$('#timeline').addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.mrow[data-mid]');
+  if (!row || window.getSelection().toString()) return;
+  const m = findMsg(row.dataset.mid);
+  if (!m || m.deleted) return;
+  e.preventDefault();
+  openMsgMenu(m.id, null, e.clientX, e.clientY);
+});
+function closeMsgMenu() { const m = $('#msgMenu'); if (m) m.remove(); }
+function openMsgMenu(id, anchor, x, y) {
+  closeMsgMenu(); closeChatMenu();
+  const m = findMsg(id);
+  if (!m) return;
+  const items = [['reply', ICON.reply, 'Balas'], ['copy', ICON.copy, 'Salin teks'], ['me', ICON.trash, 'Hapus untuk saya']];
+  if (m.mine) items.push(['all', ICON.trash, m.room === 'public' ? 'Hapus untuk semua yang online' : 'Hapus untuk semua']);
+  const el = document.createElement('div');
+  el.id = 'msgMenu';
+  el.className = 'menu cmenu';
+  el.setAttribute('role', 'menu');
+  el.innerHTML = items.map(([a, ic, t]) => `<button role="menuitem" data-a="${a}"${a === 'all' || a === 'me' ? ' class="dg"' : ''}>${ic}<span>${t}</span></button>`).join('');
+  document.body.appendChild(el);
+  const r = anchor ? anchor.getBoundingClientRect() : { left: x, right: x, top: y, bottom: y };
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(8, Math.min(innerWidth - w - 8, m.mine ? r.right - w : r.left)) + 'px';
+  el.style.top = (r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+  el.onclick = async (e) => {
+    const it = e.target.closest('[data-a]');
+    if (!it) return;
+    closeMsgMenu();
+    const key = keyOf(m);
+    try {
+      if (it.dataset.a === 'reply') setReply({ key, id: m.id });
+      if (it.dataset.a === 'copy') { await navigator.clipboard.writeText(m.text); toast('Disalin', 'Teks pesan ada di papan klip', 'info'); }
+      if (it.dataset.a === 'me') {
+        if (!confirm('Hapus pesan ini dari perangkat ini? Orang lain tetap melihatnya.')) return;
+        await invoke('delete_message', { id: m.id, all: false });
+        S.msgs.set(key, (S.msgs.get(key) || []).filter((x) => x.id !== m.id));
+        renderTimeline(); renderContacts();
+      }
+      if (it.dataset.a === 'all') {
+        const note = m.room === 'public' ? 'Pesan hilang di perangkat semua orang yang sedang online.' : 'Pesan hilang juga di perangkat penerima. Kalau dia sedang offline, pesan hilang saat dia online lagi.';
+        if (!confirm('Hapus pesan ini untuk semua? ' + note)) return;
+        await invoke('delete_message', { id: m.id, all: true });
+        markDeleted(m.id);
+      }
+    } catch (x) { err(x); }
+  };
+  el.querySelector('button').focus();
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('#msgMenu')) closeMsgMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMsgMenu(); if (S.replyTo) setReply(null); } });
+function markDeleted(id) {
+  const m = findMsg(id);
+  if (m) { m.deleted = true; m.text = ''; }
+  if (S.replyTo && S.replyTo.id === id) setReply(null);
+  if (S.view === 'chat') renderTimeline();
+  renderContacts();
+}
+function setReply(r) {
+  S.replyTo = r;
+  const bar = $('#replyBar');
+  if (!r) { bar.hidden = true; bar.innerHTML = ''; return; }
+  const m = findMsg(r.id);
+  if (!m) { S.replyTo = null; bar.hidden = true; return; }
+  bar.innerHTML = `<div class="quote" style="--qc:${m.mine ? 'var(--acc)' : colorOf(m.peer)}"><b>Membalas ${esc(m.mine ? 'diri sendiri' : peerName(m.peer))}</b><span>${esc(m.text.replace(/\s+/g, ' ').slice(0, 160))}</span></div><button class="ib" id="replyX" aria-label="Batal membalas" title="Batal membalas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+  bar.hidden = false;
+  $('#replyX').onclick = () => setReply(null);
+  $('#msg').focus();
+}
 
 async function transferAction(e) {
   const b = e.target.closest('[data-act]');
@@ -470,8 +621,10 @@ async function send() {
   box.value = '';
   autosize();
   stopTyping();
+  const replyTo = S.replyTo && S.replyTo.key === S.active ? S.replyTo.id : null;
   try {
-    const m = S.active === PUBLIC ? await invoke('send_public', { text }) : await invoke('send_direct', { peer: S.active, text });
+    const m = S.active === PUBLIC ? await invoke('send_public', { text, replyTo }) : await invoke('send_direct', { peer: S.active, text, replyTo });
+    setReply(null);
     addMessage(m);
   } catch (e) {
     box.value = text;
@@ -976,9 +1129,21 @@ function onEvent(ev) {
       const visible = chatVisible(key);
       if (!visible) S.unread.set(key, (S.unread.get(key) || 0) + 1);
       addMessage(ev);
+      if (visible) markRead();
       if (!visible) alertNew(key, key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
       break;
     }
+    case 'read': {
+      for (const id of ev.msgIds) {
+        const m = findMsg(id);
+        if (!m) continue;
+        m.read = true; m.delivered = true;
+        const el = document.querySelector(`[data-mid="${id}"] .tm`);
+        if (el) el.textContent = msgMeta(m);
+      }
+      break;
+    }
+    case 'deleted': markDeleted(ev.msgId); break;
     case 'delivered': {
       let dm = null;
       for (const l of S.msgs.values()) { const m = l.find((x) => x.id === ev.msgId); if (m) { m.delivered = true; dm = m; } }

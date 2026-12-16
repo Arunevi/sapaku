@@ -35,7 +35,7 @@
     </div>
     <div class="search"><label for="q" class="sr">Cari</label>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="q" placeholder="Cari orang" autocomplete="off">
+      <input id="q" placeholder="Cari orang atau pesan" autocomplete="off">
     </div>
     <div class="contacts" id="contacts"></div>
     <div id="updateCard"></div>
@@ -46,6 +46,7 @@
       <header class="chat-head" id="chatHead" data-drag></header>
       <div class="timeline" id="timeline" aria-live="polite"></div>
       <div class="composer-wrap">
+        <div class="replybar" id="replyBar" hidden></div>
         <div class="composer">
           <button class="ib" id="attachBtn" aria-label="Kirim file" title="Kirim file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           <label for="msg" class="sr">Pesan</label>
