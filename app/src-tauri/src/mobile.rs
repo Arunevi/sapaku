@@ -77,3 +77,14 @@ pub fn open_update_page<R: Runtime>(app: &AppHandle<R>, version: String) -> Resu
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+/// Call a SapakuPlugin command that takes JSON args and returns JSON.
+pub fn call<R: Runtime>(app: &AppHandle<R>, cmd: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let n = app.try_state::<Native>().ok_or("Plugin Android belum siap")?;
+    n.0.run_mobile_plugin::<serde_json::Value>(cmd, args).map_err(|e| e.to_string())
+}
+
+/// Show a notification for a chat (skipped by Android while the app is on screen).
+pub fn notify<R: Runtime>(app: &AppHandle<R>, key: &str, title: &str, body: &str, call_kind: bool) {
+    let _ = call(app, "notify", serde_json::json!({ "key": key, "title": title, "body": body, "call": call_kind }));
+}

@@ -95,6 +95,34 @@
     </div>
   </div>
 </div>
+<div class="updmodal" id="nickModal" hidden>
+  <div class="updbox" role="dialog" aria-modal="true" aria-labelledby="nickTitle">
+    <div class="updbody">
+      <div class="updtag">Nama panggilan</div>
+      <h3 id="nickTitle">Mau disimpan dengan nama apa?</h3>
+      <div class="updver" id="nickReal"></div>
+      <div class="field"><label for="nickName">Nama panggilan</label><input id="nickName" maxlength="48" autocomplete="off"></div>
+      <div class="updacts"><button class="pb danger" id="nickClear" type="button">Pakai nama aslinya</button><button class="pb sec" id="nickCancel" type="button">Batal</button><button class="pb pri" id="nickSave" type="button">Simpan</button></div>
+    </div>
+  </div>
+</div>
+<div class="updmodal" id="bgModal" hidden>
+  <div class="updbox tall" role="dialog" aria-modal="true" aria-labelledby="bgTitle">
+    <div class="updbody">
+      <div class="updtag" id="bgTag">Notifikasi pesan</div>
+      <h3 id="bgTitle">Bagaimana Sapaku berjalan di HP ini?</h3>
+      <div class="updver">Pilih sesuai kebutuhan. Bisa diubah kapan saja di Pengaturan.</div>
+      <div class="bgopts">
+        <button class="bgopt" id="bgAlways" type="button"><b>Jalan terus di latar belakang</b><span class="cs">Pesan, file, dan panggilan tetap masuk dengan bunyi walau Sapaku ditutup.</span>
+          <ul><li>Baterai sedikit lebih boros karena Wi-Fi tetap tersambung.</li><li>Ada notifikasi kecil "Sapaku aktif" yang selalu tampil.</li><li>HP akan minta izin agar Sapaku tidak dihentikan penghemat baterai.</li><li>Setelah HP dinyalakan ulang, buka Sapaku sekali.</li></ul></button>
+        <button class="bgopt" id="bgOpen" type="button"><b>Notifikasi hanya saat aplikasi dibuka</b><span class="cs">Hemat baterai dan tanpa notifikasi tetap.</span>
+          <ul><li>Setelah Sapaku ditutup atau dihentikan HP, pesan baru masuk saat kamu membukanya lagi. Pengirim melihat "Menunggu" sampai itu.</li><li>Panggilan tidak bisa masuk saat Sapaku tertutup.</li></ul></button>
+      </div>
+      <div class="bgnote">Beberapa merek HP tetap bisa menghentikan aplikasi di latar belakang. Kalau pesan sering telat, cek pengaturan baterai untuk Sapaku.</div>
+      <div class="updacts"><button class="pb sec" id="bgLater" type="button">Tutup</button></div>
+    </div>
+  </div>
+</div>
 <div class="restart" id="restart" hidden>
   <div class="logo big"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3"/><path d="M9.5 10.5h5"/></svg></div>
   <div class="restart-title" id="restartTitle">Memasang update…</div>

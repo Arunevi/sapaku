@@ -1,6 +1,6 @@
 //! Tauri shell: exposes the chat core to the web UI as commands and events.
 
-use chat_core::{ChatMessage, Event, Node, NodeOptions, PeerView, Profile, Status, TransferView};
+use chat_core::{ChatMessage, ContactPref, Event, Node, NodeOptions, PeerView, Profile, Status, TransferView};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tauri::{Emitter, Manager, RunEvent};
@@ -81,6 +81,90 @@ async fn web_remove_guest(s: tauri::State<'_, AppState>, id: String) -> R<sapaku
 #[tauri::command]
 fn qr_svg(text: String) -> R<String> {
     sapaku_web::qr_svg(&text).map_err(|e| format!("{e:#}"))
+}
+
+/// Nickname, star and mute for each chat (kept only on this device).
+#[tauri::command]
+fn contact_prefs(s: tauri::State<'_, AppState>) -> R<Vec<ContactPref>> {
+    s.node.contact_prefs().map_err(err)
+}
+
+#[tauri::command]
+fn set_contact_pref(s: tauri::State<'_, AppState>, key: String, nick: Option<String>, star: bool, mute: bool) -> R<ContactPref> {
+    s.node.set_contact_pref(key, nick, star, mute).map_err(|e| format!("{e:#}"))
+}
+
+/// Android only: run a SapakuPlugin command (background mode, notifications). Elsewhere a
+/// harmless empty answer, so the page can call it without checking the platform.
+#[tauri::command]
+async fn mobile(app: tauri::AppHandle, cmd: String, args: Option<serde_json::Value>) -> R<serde_json::Value> {
+    const ALLOWED: &[&str] = &["getBgMode", "setBgMode", "setSound", "clearNotif", "takeOpenChat"];
+    if !ALLOWED.contains(&cmd.as_str()) {
+        return Err("perintah tidak dikenal".into());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let args = args.unwrap_or_else(|| serde_json::json!({}));
+        tauri::async_runtime::spawn_blocking(move || mobile::call(&app, &cmd, args)).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, args);
+        Ok(serde_json::Value::Null)
+    }
+}
+
+/// Android: tell the person about something new while Sapaku is not on screen. Runs in Rust
+/// (not the page) so it keeps working while the page sleeps in the background.
+#[cfg(target_os = "android")]
+fn android_notify(app: &tauri::AppHandle, node: &Node, ev: &Event) {
+    let name = |id: uuid::Uuid| {
+        let key = id.to_string();
+        node.contact_pref(&key).nick.or_else(|| node.peers().into_iter().find(|p| p.id == id).map(|p| p.name)).unwrap_or_else(|| "Seseorang".into())
+    };
+    let clip = |t: &str| -> String {
+        let one = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.chars().count() > 300 { one.chars().take(300).collect::<String>() + "…" } else { one }
+    };
+    let (key, title, body, call) = match ev {
+        Event::Message(m) if !m.mine => {
+            let key = match m.room {
+                chat_core::Room::Public => "public".to_string(),
+                chat_core::Room::Direct => m.peer.to_string(),
+            };
+            if node.contact_pref(&key).mute {
+                return;
+            }
+            match m.room {
+                chat_core::Room::Public => (key, "Ruang Umum".to_string(), format!("{}: {}", name(m.peer), clip(&m.text)), false),
+                chat_core::Room::Direct => (key, name(m.peer), clip(&m.text), false),
+            }
+        }
+        Event::Transfer(t) if t.direction == chat_core::Direction::In && t.state == chat_core::TransferState::Offered => {
+            let key = t.peer.to_string();
+            if node.contact_pref(&key).mute {
+                return;
+            }
+            (key, name(t.peer), format!("Ingin mengirim file: {}", t.name), false)
+        }
+        Event::Signal { peer, data } => {
+            let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+            let key = peer.to_string();
+            match v.get("t").and_then(|t| t.as_str()) {
+                Some("ring") => {
+                    let video = v.get("video").and_then(|x| x.as_bool()).unwrap_or(false);
+                    (key, name(*peer), if video { "Video call masuk".into() } else { "Telpon masuk".into() }, true)
+                }
+                Some("end") | Some("reject") | Some("busy") => {
+                    let _ = mobile::call(app, "clearCall", serde_json::json!({ "key": key }));
+                    return;
+                }
+                _ => return,
+            }
+        }
+        _ => return,
+    };
+    mobile::notify(app, &key, &title, &body, call);
 }
 
 #[tauri::command]
@@ -329,9 +413,16 @@ pub fn run() {
             let opts = NodeOptions::new(data_dir, downloads, default_name);
             let (node, mut rx) = tauri::async_runtime::block_on(Node::start(opts))?;
             let handle = app.handle().clone();
+            #[cfg(target_os = "android")]
+            let notify_node = node.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = rx.recv().await {
                     let _ = handle.emit("core", &ev);
+                    #[cfg(target_os = "android")]
+                    {
+                        let (h, n, e) = (handle.clone(), notify_node.clone(), ev.clone());
+                        tauri::async_runtime::spawn_blocking(move || android_notify(&h, &n, &e));
+                    }
                     if let Event::KeyChanged { name, .. } = &ev {
                         tracing::warn!("key changed for {name}");
                     }
@@ -387,11 +478,17 @@ pub fn run() {
             set_bar_theme,
             mobile_latest_version,
             mobile_open_update,
+            contact_prefs,
+            set_contact_pref,
+            mobile,
         ])
         .build(tauri::generate_context!())
         .expect("error while building app");
 
     app.run(|handle, event| {
+        // Desktop only: on Android the system ends the process itself, and with "jalan terus
+        // di latar belakang" the chat must keep running after the window closes.
+        #[cfg(desktop)]
         if let RunEvent::ExitRequested { .. } = event {
             let state = handle.state::<AppState>();
             let node = state.node.clone();
@@ -403,5 +500,7 @@ pub fn run() {
                 node.shutdown().await;
             });
         }
+        #[cfg(not(desktop))]
+        let _ = (handle, event);
     });
 }

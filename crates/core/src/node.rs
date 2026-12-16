@@ -2,7 +2,7 @@
 
 use crate::proto::*;
 use crate::secure::{self, SecureReader, SecureWriter};
-use crate::store::{ChatMessage, Store};
+use crate::store::{ChatMessage, ContactPref, Store};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -827,6 +827,20 @@ impl Node {
                 });
             }
         }
+        // Messages written while this contact was away go out now.
+        if let Ok(waiting) = lock(&self.inner.store).undelivered_to(id) {
+            if !waiting.is_empty() {
+                let w = writer.clone();
+                tokio::spawn(async move {
+                    for m in waiting {
+                        let Ok(b) = encode(&Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text, room: Room::Direct }) else { continue };
+                        if w.send(&b).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
         let n = self.clone();
         self.bg(async move { n.read_loop(id, generation, reader, writer).await });
         Ok(id)
@@ -887,9 +901,11 @@ impl Node {
         match w {
             Wire::Chat { msg_id, ts, text, room } => {
                 let m = ChatMessage { id: msg_id, peer: from, room, mine: false, text: text.chars().take(20_000).collect(), ts, delivered: true };
-                lock(&self.inner.store).insert(&m)?;
-                self.emit(Event::Typing { peer: from, room, typing: false });
-                self.emit(Event::Message(m));
+                // A message sent again after a reconnect is only confirmed, not shown twice.
+                if lock(&self.inner.store).insert(&m)? {
+                    self.emit(Event::Typing { peer: from, room, typing: false });
+                    self.emit(Event::Message(m));
+                }
                 writer.send(&encode(&Wire::Ack { msg_id })?).await?;
             }
             Wire::Ack { msg_id } => {
@@ -949,7 +965,10 @@ impl Node {
         }
         let m = ChatMessage { id: Uuid::new_v4(), peer, room: Room::Direct, mine: true, text, ts: now_ms(), delivered: false };
         lock(&self.inner.store).insert(&m)?;
-        self.send_to(peer, &Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: Room::Direct }).await?;
+        // Not reachable now: the message stays waiting and goes out on the next connection.
+        if let Err(e) = self.send_to(peer, &Wire::Chat { msg_id: m.id, ts: m.ts, text: m.text.clone(), room: Room::Direct }).await {
+            tracing::debug!("send to {peer} later: {e:#}");
+        }
         Ok(m)
     }
 
@@ -992,6 +1011,28 @@ impl Node {
             bail!("data panggilan terlalu besar");
         }
         self.send_to(peer, &Wire::Signal { data }).await
+    }
+
+    /// Nickname, star and mute for every chat that has any (only on this device).
+    pub fn contact_prefs(&self) -> Result<Vec<ContactPref>> {
+        lock(&self.inner.store).prefs()
+    }
+
+    /// `key` is a contact id or "public".
+    pub fn contact_pref(&self, key: &str) -> ContactPref {
+        lock(&self.inner.store).pref(key).unwrap_or_else(|_| ContactPref { key: key.to_string(), ..Default::default() })
+    }
+
+    pub fn set_contact_pref(&self, key: String, nick: Option<String>, star: bool, mute: bool) -> Result<ContactPref> {
+        if key != "public" && key.parse::<Uuid>().is_err() {
+            bail!("kontak tidak dikenal");
+        }
+        let nick = nick
+            .map(|n| n.chars().filter(|c| !c.is_control()).take(48).collect::<String>().trim().to_string())
+            .filter(|n| !n.is_empty());
+        let p = ContactPref { key, nick, star, mute };
+        lock(&self.inner.store).set_pref(&p)?;
+        Ok(p)
     }
 
     /// `peer` None = public room.

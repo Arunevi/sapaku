@@ -20,6 +20,10 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   share: '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/></svg>',
   cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24"><path d="M9 5.5A6 6 0 0 1 18 10v3l2 3H8M6 10v3l-2 3h4M10 20a2 2 0 0 0 4 0M3 3l18 18"/></svg>',
+  pen: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
 };
 const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
@@ -41,7 +45,10 @@ const S = {
   theme: localStorage.getItem('theme') || 'system',
   upd: { state: 'none' },
   downloadDir: '',
+  prefs: new Map(), // key -> { nick, star, mute } (only on this device)
+  sound: localStorage.getItem('sound') !== '0',
 };
+const ANDROID = /Android/i.test(navigator.userAgent);
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -59,7 +66,8 @@ const dayLabel = (ts) => {
 };
 const size = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : (b / 1073741824).toFixed(2).replace('.', ',') + ' GB';
 const extOf = (name) => { const e = (name.split('.').pop() || '').toUpperCase(); return e && e !== name.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
-const peerName = (id) => S.peers.get(id)?.name || 'Tidak dikenal';
+const peerName = (id) => S.prefs.get(id)?.nick || S.peers.get(id)?.name || 'Tidak dikenal';
+const prefOf = (key) => S.prefs.get(key) || { key, nick: null, star: false, mute: false };
 const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.peer);
 const photoOf = (id) => (S.me && id === S.me.id ? S.me.photo : S.peers.get(id)?.photo) || '';
 const avatar = (id, name, st, sm) => {
@@ -76,7 +84,7 @@ const calls = window.SapakuCall({
   avatar: (id) => avatar(id, peerName(id)),
   online: (id) => !!S.peers.get(id)?.online,
   toast: (title, body, kind) => toast(title, body, kind === 'info' ? 'ok' : kind),
-  notify: (title, body) => notify(title, body),
+  notify: (title, body) => { if (!ANDROID) { chime(); notify(title, body); } },
 });
 
 // ---------- theme ----------
@@ -109,15 +117,62 @@ function toast(title, body, kind = 'ok') {
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 4200);
 }
 let notifyOk = null;
-async function notify(title, body) {
-  if (!document.hidden && document.hasFocus()) return;
+async function notifyPermission() {
   try {
     if (notifyOk === null) {
       notifyOk = await T.notification.isPermissionGranted();
       if (!notifyOk) notifyOk = (await T.notification.requestPermission()) === 'granted';
     }
-    if (notifyOk) T.notification.sendNotification({ title, body });
-  } catch (_) { /* notifications are optional */ }
+  } catch (_) { notifyOk = false; }
+  return notifyOk;
+}
+// Desktop: system notification without its own sound (Sapaku plays its chime instead).
+// Android posts notifications from the native side, so the page never does.
+async function notify(title, body) {
+  if (ANDROID || (!document.hidden && document.hasFocus())) return;
+  try { if (await notifyPermission()) T.notification.sendNotification({ title, body }); } catch (_) { /* optional */ }
+}
+
+// Bunyi pesan Sapaku: dua nada naik yang lembut (A5 lalu E6), sekitar 0,4 detik.
+// Android memakai rekaman bunyi yang sama untuk notifikasinya (res/raw/sapaku_pesan.wav).
+let actx = null;
+function audioCtx() {
+  try {
+    if (!actx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; actx = new C(); }
+    if (actx.state === 'suspended') actx.resume().catch(() => {});
+  } catch (_) { return null; }
+  return actx;
+}
+// Browsers only let sound start after the person has touched the page once.
+['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, () => audioCtx(), { capture: true, once: true }));
+let lastChime = 0;
+function chime(force) {
+  if (!force && !S.sound) return;
+  const c = audioCtx();
+  if (!c || Date.now() - lastChime < 900) return; // a burst of messages rings once
+  lastChime = Date.now();
+  const t0 = c.currentTime + 0.02;
+  const out = c.createGain();
+  out.gain.value = 0.2;
+  out.connect(c.destination);
+  for (const [f, d] of [[880, 0], [1318.51, 0.11]]) {
+    for (const [h, a] of [[1, 1], [2.01, 0.18], [3, 0.06]]) {
+      const o = c.createOscillator(), g = c.createGain(), s = t0 + d;
+      o.type = 'sine'; o.frequency.value = f * h;
+      g.gain.setValueAtTime(0, s);
+      g.gain.linearRampToValueAtTime(a, s + 0.008);
+      g.gain.setTargetAtTime(0, s + 0.008, 0.06);
+      o.connect(g); g.connect(out);
+      o.start(s); o.stop(s + 0.45);
+    }
+  }
+}
+// Something new arrived in a chat that is not on screen.
+function alertNew(key, title, body) {
+  if (prefOf(key).mute) return;
+  if (ANDROID) { if (!document.hidden) chime(); return; }
+  chime();
+  notify(title, body);
 }
 
 // ---------- contacts ----------
@@ -136,27 +191,48 @@ function typingNames(key) {
 }
 function renderContacts() {
   const q = S.search.trim().toLowerCase();
-  const peers = [...S.peers.values()].filter((p) => !q || p.name.toLowerCase().includes(q));
-  const online = peers.filter((p) => p.online).sort((a, b) => lastOf(b.id).ts - lastOf(a.id).ts || a.name.localeCompare(b.name));
-  const offline = peers.filter((p) => !p.online).sort((a, b) => a.name.localeCompare(b.name));
+  const peers = [...S.peers.values()].filter((p) => !q || peerName(p.id).toLowerCase().includes(q) || p.name.toLowerCase().includes(q));
+  const byName = (a, b) => peerName(a.id).localeCompare(peerName(b.id));
+  const starred = peers.filter((p) => prefOf(p.id).star).sort((a, b) => (b.online - a.online) || lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
+  const rest = peers.filter((p) => !prefOf(p.id).star);
+  const online = rest.filter((p) => p.online).sort((a, b) => lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
+  const offline = rest.filter((p) => !p.online).sort(byName);
   const item = (key, avHtml, name, cls = '') => {
     const l = lastOf(key);
     const ty = typingNames(key);
     const u = S.unread.get(key) || 0;
+    const pr = prefOf(key);
     const pv = ty.length ? `<span class="pv ty">${key === PUBLIC ? esc(ty[0].split(' ')[0]) + ' ' : ''}sedang mengetik…</span>` : `<span class="pv">${esc(l.text)}</span>`;
-    return `<button class="ci${S.active === key && S.view === 'chat' ? ' on' : ''}${cls}" data-key="${esc(key)}">${avHtml}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span><span class="tm">${l.ts ? hhmm(l.ts) : ''}</span></span><span class="r1">${pv}${u ? `<span class="badge${key === PUBLIC ? ' amber' : ''}">${u}</span>` : ''}</span></span></button>`;
+    const marks = (pr.star ? `<span class="mk star" role="img" aria-label="Berbintang">${ICON.star}</span>` : '') + (pr.mute ? `<span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : '');
+    return `<button class="ci${S.active === key && S.view === 'chat' ? ' on' : ''}${cls}" data-key="${esc(key)}">${avHtml}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span>${marks}<span class="tm">${l.ts ? hhmm(l.ts) : ''}</span></span><span class="r1">${pv}${u ? `<span class="badge${key === PUBLIC ? ' amber' : ''}${pr.mute ? ' muted' : ''}">${u}</span>` : ''}</span></span></button>`;
   };
+  const row = (p, cls = '') => item(p.id, avatar(p.id, peerName(p.id), peerSt(p)), peerName(p.id), cls || (p.online ? '' : ' off'));
   let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
+  if (starred.length) {
+    h += `<div class="sec-label">BERBINTANG · ${starred.length}</div>`;
+    h += starred.map((p) => row(p)).join('');
+  }
   h += `<div class="sec-label">ONLINE · ${online.length}</div>`;
-  h += online.map((p) => item(p.id, avatar(p.id, p.name, peerSt(p)), p.name)).join('');
+  h += online.map((p) => row(p)).join('');
   if (!S.peers.size) h += `<div class="empty-list">Belum ada orang lain terlihat. Pastikan perangkat lain membuka ${APP_NAME} di jaringan Wi-Fi/LAN yang sama, atau <a href="#" data-goto="settings">tambahkan lewat IP</a>. Kontak yang pernah tersambung akan disambung ulang otomatis.</div>`;
   if (offline.length) {
     h += `<div class="sec-label">OFFLINE · ${offline.length}</div>`;
-    h += offline.map((p) => item(p.id, avatar(p.id, p.name, 'offline'), p.name, ' off')).join('');
+    h += offline.map((p) => row(p, ' off')).join('');
   }
   $('#contacts').innerHTML = h;
+  updateBadge();
   const n = [...S.peers.values()].filter((p) => p.online).length + 1;
   $('#lanCount').innerHTML = `<span class="sdot online"></span>${n} di LAN`;
+}
+// Unread count on the Dock / taskbar icon (muted chats not counted). Ignored where unsupported.
+let badgeShown = -1;
+function updateBadge() {
+  if (MOBILE) return;
+  let n = 0;
+  S.unread.forEach((c, k) => { if (!prefOf(k).mute) n += c; });
+  if (n === badgeShown) return;
+  badgeShown = n;
+  try { T.window.getCurrentWindow().setBadgeCount(n || undefined).catch(() => {}); } catch (_) { /* not supported */ }
 }
 $('#contacts').onclick = (e) => {
   const g = e.target.closest('[data-goto]');
@@ -191,7 +267,7 @@ const chatVisible = (key) => key === S.active && S.view === 'chat' && (!MOBILE |
 
 async function openChat(key, show = true) {
   S.active = key;
-  if (show) S.unread.delete(key);
+  if (show) { S.unread.delete(key); if (ANDROID) invoke('mobile', { cmd: 'clearNotif', args: { key } }).catch(() => {}); }
   setView('chat');
   if (MOBILE && show) { document.body.classList.add('m-open'); mDeeper(); }
   if (!S.loaded.has(key)) {
@@ -216,17 +292,90 @@ function renderHead() {
   const key = S.active;
   if (key === PUBLIC) {
     const n = [...S.peers.values()].filter((p) => p.online).length;
-    $('#chatHead').innerHTML = `${backBtn()}<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>`;
+    $('#chatHead').innerHTML = `${backBtn()}<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum${prefOf(PUBLIC).mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : ''}</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>${moreBtn()}`;
     bindBack();
+    bindMore(key);
     return;
   }
   const p = S.peers.get(key) || { id: key, name: 'Tidak dikenal', online: false, status: 'online' };
   const st = p.online ? STATUS_ID[p.status] : 'Offline';
-  $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, p.name, peerSt(p))}<div class="meta"><h2>${esc(p.name)}</h2><div class="sub"><span>${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div>${calls.buttons('ib')}<button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>`;
+  const pr = prefOf(key);
+  const marks = (pr.star ? ` <span class="mk star" role="img" aria-label="Berbintang">${ICON.star}</span>` : '') + (pr.mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : '');
+  const real = pr.nick ? `<span title="Nama yang dia pakai">${esc(p.name)}</span> · ` : '';
+  $('#chatHead').innerHTML = `${backBtn()}${avatar(p.id, peerName(key), peerSt(p))}<div class="meta"><h2>${esc(peerName(key))}${marks}</h2><div class="sub"><span>${real}${st}${p.ip ? ' · ' + esc(p.ip) : ''}</span><span class="enc" title="Sidik jari kunci: ${esc(p.fingerprint || '-')}">${ICON.lock}Terenkripsi</span></div></div>${calls.buttons('ib')}<button class="ib" id="headAttach" aria-label="Kirim file" title="Kirim file">${ICON.file}</button>${moreBtn()}`;
   $('#headAttach').onclick = pickFiles;
+  bindMore(key);
   $('#chatHead').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(key, b.dataset.call === 'video'); });
   bindBack();
 }
+// ---------- chat menu: nickname, star, mute (only on this device) ----------
+const moreBtn = () => `<button class="ib" id="headMore" aria-label="Pilihan chat" title="Pilihan chat" aria-haspopup="menu">${ICON.more}</button>`;
+function bindMore(key) {
+  const b = $('#headMore');
+  if (b) b.onclick = (e) => { e.stopPropagation(); toggleChatMenu(key, b); };
+}
+function closeChatMenu() { const m = $('#chatMenu'); if (m) m.remove(); }
+function toggleChatMenu(key, anchor) {
+  if ($('#chatMenu')) { closeChatMenu(); return; }
+  const pr = prefOf(key);
+  const items = [];
+  if (key !== PUBLIC) {
+    items.push(['nick', ICON.pen, pr.nick ? 'Ubah nama panggilan' : 'Beri nama panggilan']);
+    items.push(['star', ICON.star, pr.star ? 'Hapus bintang' : 'Tandai berbintang']);
+  }
+  items.push(['mute', ICON.mute, pr.mute ? 'Bunyikan lagi' : 'Bisukan chat']);
+  const m = document.createElement('div');
+  m.id = 'chatMenu';
+  m.className = 'menu cmenu';
+  m.setAttribute('role', 'menu');
+  m.innerHTML = items.map(([a, ic, t]) => `<button role="menuitem" data-a="${a}">${ic}<span>${t}</span></button>`).join('') + `<div class="menu-note">Hanya terlihat di perangkat ini</div>`;
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.top = r.bottom + 6 + 'px';
+  m.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  m.onclick = async (e) => {
+    const it = e.target.closest('[data-a]');
+    if (!it) return;
+    closeChatMenu();
+    if (it.dataset.a === 'nick') return showNickDialog(key);
+    if (it.dataset.a === 'star') await savePref(key, { star: !pr.star });
+    if (it.dataset.a === 'mute') {
+      await savePref(key, { mute: !pr.mute });
+      toast(pr.mute ? 'Chat dibunyikan lagi' : 'Chat dibisukan', pr.mute ? 'Pesan baru akan berbunyi dan muncul di notifikasi.' : 'Pesan baru tetap masuk, tanpa bunyi dan notifikasi.', 'info');
+    }
+  };
+  m.querySelector('button').focus();
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('#chatMenu')) closeChatMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeChatMenu(); });
+async function savePref(key, change) {
+  const cur = prefOf(key);
+  const next = { ...cur, ...change };
+  try {
+    const saved = await invoke('set_contact_pref', { key, nick: next.nick || null, star: !!next.star, mute: !!next.mute });
+    S.prefs.set(key, saved);
+    renderContacts();
+    if (S.active === key) { renderHead(); renderTimeline(); }
+  } catch (e) { err(e); }
+}
+function showNickDialog(key) {
+  const box = $('#nickModal'), inp = $('#nickName');
+  const real = S.peers.get(key)?.name || '';
+  $('#nickReal').textContent = real ? `Nama yang dia pakai: ${real}. Nama panggilan hanya terlihat di perangkat ini.` : 'Nama panggilan hanya terlihat di perangkat ini.';
+  inp.value = prefOf(key).nick || '';
+  inp.placeholder = real || 'Nama panggilan';
+  $('#nickClear').hidden = !prefOf(key).nick;
+  const close = () => { box.hidden = true; };
+  const save = async (nick) => { await savePref(key, { nick }); close(); };
+  $('#nickSave').onclick = () => save(inp.value.trim() || null);
+  $('#nickClear').onclick = () => save(null);
+  $('#nickCancel').onclick = close;
+  inp.onkeydown = (e) => { if (e.key === 'Enter') $('#nickSave').click(); if (e.key === 'Escape') close(); };
+  box.onclick = (e) => { if (e.target === box) close(); };
+  box.hidden = false;
+  setTimeout(() => { inp.focus(); inp.select(); }, 50);
+}
+
 const backBtn = () => (MOBILE ? `<button class="ib back" id="backBtn" aria-label="Kembali" title="Kembali">${ICON.back}</button>` : '');
 function bindBack() { const b = $('#backBtn'); if (b) b.onclick = mHome; }
 function fileCard(t) {
@@ -257,9 +406,11 @@ function itemHtml(it, animate) {
   if (it.t) return `<div class="mrow${it.t.direction === 'out' ? ' mine' : ''}${animate ? ' anim' : ''}" data-tid="${it.t.id}">${fileCard(it.t)}</div>`;
   const m = it.m;
   const pub = S.active === PUBLIC && !m.mine;
-  const meta = hhmm(m.ts) + (m.mine ? (m.delivered ? ' · Terkirim' : ' · Mengirim…') : '');
+  const meta = msgMeta(m);
   return `<div class="mrow${m.mine ? ' mine' : ''}${animate ? ' anim' : ''}" data-mid="${m.id}">${pub ? avatar(m.peer, peerName(m.peer), null, true) : ''}<div class="bub">${pub ? `<div class="who" style="color:${colorOf(m.peer)}">${esc(peerName(m.peer))}</div>` : ''}${esc(m.text)}<span class="tm">${meta}</span></div></div>`;
 }
+// "Menunggu" = the other person is away; the message goes out once they are back online.
+const msgMeta = (m) => hhmm(m.ts) + (m.mine ? (m.delivered ? ' · Terkirim' : m.room === 'direct' && Date.now() - m.ts > 8000 ? ' · Menunggu' : ' · Mengirim…') : '');
 function renderTimeline(jump) {
   if (S.view !== 'chat') return;
   const tl = $('#timeline');
@@ -475,6 +626,8 @@ function renderSettings() {
     <div class="field"><label for="fIp">Tambah perangkat lewat IP</label><div class="row"><input id="fIp" placeholder="contoh 192.168.1.24" style="flex:1"><button class="pb sec" id="fIpBtn">Hubungkan</button></div><span class="cs" style="display:block;margin-top:6px">Untuk jaringan yang memblokir penemuan otomatis atau beda subnet.</span></div>
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
+    <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
   </div>`;
   const savePhoto = async (jpeg) => {
@@ -496,6 +649,21 @@ function renderSettings() {
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
   $('#fUpd').onclick = () => checkUpdate(true);
+  if (S.updNote) $('#updState').textContent = S.updNote;
+  $('#fSoundTest').onclick = () => chime(true);
+  $('#fSound').onchange = (e) => {
+    S.sound = e.target.checked;
+    localStorage.setItem('sound', S.sound ? '1' : '0');
+    if (ANDROID) invoke('mobile', { cmd: 'setSound', args: { on: S.sound } }).catch(() => {});
+    if (S.sound) chime(true);
+  };
+  if (ANDROID) {
+    $('#fBg').onclick = () => showBgChooser();
+    invoke('mobile', { cmd: 'getBgMode' }).then((r) => {
+      const el = $('#bgState');
+      if (el && r) el.textContent = r.mode === 'always' ? 'Jalan terus: pesan dan panggilan tetap masuk saat aplikasi ditutup' : r.mode === 'open' ? 'Hanya saat aplikasi dibuka: hemat baterai' : 'Belum dipilih';
+    }).catch(() => {});
+  }
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
@@ -647,10 +815,20 @@ async function checkMobileUpdate(manual) {
       S.upd = { state: 'avail', version: latest, current, notes: 'Unduh APK lalu pasang, chat tetap aman', mobile: true };
       renderUpdate();
       if (manual || shownFor !== latest) showUpdateModal();
-    } else if (manual) toast('Sudah versi terbaru', `${APP_NAME} ${current} tidak perlu diperbarui`);
+    } else {
+      setUpdNote(`Sudah versi terbaru (${current}), diperiksa ${hhmm(Date.now())}`);
+      if (manual) toast('Sudah versi terbaru', `${APP_NAME} ${current} tidak perlu diperbarui`);
+    }
   } catch (e) {
+    setUpdNote(`Tidak bisa memeriksa update ${hhmm(Date.now())}, dicoba lagi nanti`);
     if (manual) toast('Tidak bisa memeriksa update', 'Periksa koneksi internet, lalu coba lagi.', 'warn');
   }
+}
+// Shown under the version in Settings, so a quiet check is still visible.
+function setUpdNote(t) {
+  S.updNote = t;
+  const el = $('#updState');
+  if (el && S.upd.state !== 'avail') el.textContent = t;
 }
 async function openApkPage() {
   try { await invoke('mobile_open_update', { version: S.upd.version }); hideUpdateModal(); } catch (e) { err(e); }
@@ -668,7 +846,10 @@ async function checkUpdate(manual) {
       renderUpdate();
       // muncul langsung di depan, sekali per versi per sesi (atau setiap kali diperiksa manual)
       if (manual || shownFor !== up.version) showUpdateModal();
-    } else if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
+    } else {
+      setUpdNote(`Sudah versi terbaru, diperiksa ${hhmm(Date.now())}`);
+      if (manual) toast('Sudah versi terbaru', `${APP_NAME} tidak perlu diperbarui`);
+    }
   } catch (e) {
     if (!manual) return;
     const msg = String(e).toLowerCase();
@@ -726,6 +907,37 @@ async function relaunch() {
   try { await S.upd.obj.install(); await T.process.relaunch(); } catch (e) { $('#restart').hidden = true; hideUpdateModal(); S.upd.state = 'avail'; renderUpdate(); err(e); }
 }
 
+// ---------- Android: background choice and notification taps ----------
+function showBgChooser(first) {
+  const box = $('#bgModal');
+  $('#bgTag').textContent = first ? 'Notifikasi pesan' : 'Latar belakang';
+  const pick = async (mode) => {
+    box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      await notifyPermission();
+      await invoke('mobile', { cmd: 'setBgMode', args: { mode } });
+      box.hidden = true;
+      toast(mode === 'always' ? 'Sapaku jalan terus' : 'Hanya saat dibuka', mode === 'always' ? 'Kalau HP menawarkan izin baterai, pilih Izinkan supaya Sapaku tidak dihentikan.' : 'Pesan baru masuk saat Sapaku dibuka. Bisa diubah di Pengaturan.', 'info');
+      if (S.view === 'settings') renderSettings();
+    } catch (e) { err(e); }
+    box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+  };
+  $('#bgAlways').onclick = () => pick('always');
+  $('#bgOpen').onclick = () => pick('open');
+  $('#bgLater').hidden = !!first;
+  $('#bgLater').onclick = () => { box.hidden = true; };
+  box.hidden = false;
+}
+async function androidResume() {
+  if (!ANDROID || document.hidden) return;
+  try {
+    const r = await invoke('mobile', { cmd: 'takeOpenChat' });
+    if (r && r.key && (r.key === PUBLIC || S.peers.has(r.key))) await openChat(r.key);
+    else if (chatVisible(S.active)) invoke('mobile', { cmd: 'clearNotif', args: { key: S.active } }).catch(() => {});
+  } catch (_) { /* older shell */ }
+}
+if (ANDROID) document.addEventListener('visibilitychange', androidResume);
+
 // ---------- core events ----------
 async function refreshPeers() {
   const list = await invoke('list_peers');
@@ -750,13 +962,14 @@ function onEvent(ev) {
       const visible = chatVisible(key);
       if (!visible) S.unread.set(key, (S.unread.get(key) || 0) + 1);
       addMessage(ev);
-      if (!visible) notify(key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
+      if (!visible) alertNew(key, key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
       break;
     }
     case 'delivered': {
-      for (const l of S.msgs.values()) { const m = l.find((x) => x.id === ev.msgId); if (m) m.delivered = true; }
+      let dm = null;
+      for (const l of S.msgs.values()) { const m = l.find((x) => x.id === ev.msgId); if (m) { m.delivered = true; dm = m; } }
       const el = document.querySelector(`[data-mid="${ev.msgId}"] .tm`);
-      if (el) el.textContent = el.textContent.replace('Mengirim…', 'Terkirim');
+      if (el && dm) el.textContent = msgMeta(dm);
       break;
     }
     case 'typing': {
@@ -785,7 +998,7 @@ function onEvent(ev) {
         if (ev.state === 'offered') {
           if (!chatVisible(ev.peer)) S.unread.set(ev.peer, (S.unread.get(ev.peer) || 0) + 1);
           toast(`${peerName(ev.peer)} mengirim file`, `${ev.name} · ${size(ev.size)}`, 'info');
-          notify(`${peerName(ev.peer)} ingin mengirim file`, `${ev.name} · ${size(ev.size)}`);
+          if (!chatVisible(ev.peer)) alertNew(ev.peer, `${peerName(ev.peer)} ingin mengirim file`, `${ev.name} · ${size(ev.size)}`);
         }
         renderContacts();
         if (S.view === 'chat' && S.active === ev.peer) renderTimeline();
@@ -828,12 +1041,24 @@ document.addEventListener('mousedown', (e) => {
   try {
     S.me = await invoke('get_profile');
     S.downloadDir = await invoke('download_dir');
+    try { (await invoke('contact_prefs')).forEach((p) => S.prefs.set(p.key, p)); } catch (_) { /* first run */ }
     renderMe();
     await T.event.listen('core', (e) => onEvent(e.payload));
     await refreshPeers();
     (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
     await openChat(PUBLIC, !MOBILE);
     if (S.me.needsName) showWelcome();
+    if (ANDROID) {
+      const r = await invoke('mobile', { cmd: 'getBgMode' }).catch(() => null);
+      if (r && r.sound === false && S.sound) invoke('mobile', { cmd: 'setSound', args: { on: true } }).catch(() => {});
+      if (r && !S.sound) invoke('mobile', { cmd: 'setSound', args: { on: false } }).catch(() => {});
+      if (r && !r.mode) {
+        // after the name screen, so the two never stack
+        const ask = () => ($('#welcome').hidden ? showBgChooser(true) : setTimeout(ask, 800));
+        ask();
+      }
+      androidResume();
+    }
   } catch (e) { err(e); }
   // periksa update saat aplikasi dibuka, tiap 3 jam, dan saat jendela kembali aktif (paling sering tiap 30 menit)
   setTimeout(() => checkUpdate(false), 1500);
