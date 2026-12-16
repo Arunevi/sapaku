@@ -15,6 +15,8 @@ const ICON = {
 };
 
 const S = {
+  replyTo: null, // { key, id } while answering a message
+  found: [], // message search results
   me: null, host: '',
   peers: new Map(),
   msgs: new Map(), // key -> [ChatMessage]
@@ -213,6 +215,19 @@ function onCore(ev) {
       if (S.active === k) renderTimeline();
       break;
     }
+    case 'read': {
+      for (const arr of S.msgs.values()) for (const m of arr) if (ev.msgIds.includes(m.id)) { m.read = true; m.delivered = true; }
+      if (S.active) renderTimeline();
+      break;
+    }
+    case 'deleted': {
+      const m = findMsg(ev.msgId);
+      if (m) { m.deleted = true; m.text = ''; }
+      if (S.replyTo && S.replyTo.id === ev.msgId) setReply(null);
+      renderList();
+      if (S.active) renderTimeline();
+      break;
+    }
     case 'delivered': {
       for (const arr of S.msgs.values()) { const m = arr.find((x) => x.id === ev.msgId); if (m) m.delivered = true; }
       if (S.active) renderTimeline();
@@ -257,7 +272,12 @@ function markRead(k) {
   const last = arr.length ? arr[arr.length - 1].ts : Date.now();
   if ((S.lastRead[k] || 0) < last) { S.lastRead[k] = last; localStorage.setItem('lastRead', JSON.stringify(S.lastRead)); }
   renderDots();
+  // The sender sees "dibaca" once the chat is really on screen.
+  if (k !== PUBLIC && !document.hidden && wsReady && arr.some((m) => !m.mine && !m.read && !m.deleted)) {
+    call('read', { peer: k }).then((n) => { if (n) arr.forEach((m) => { if (!m.mine) m.read = true; }); }).catch(() => {});
+  }
 }
+document.addEventListener('visibilitychange', () => { if (S.active && !document.hidden) markRead(S.active); });
 const unread = (k) => (S.msgs.get(k) || []).filter((m) => !m.mine && m.ts > (S.lastRead[k] || 0)).length;
 
 // ---------- list ----------
@@ -268,7 +288,7 @@ function chats() {
     const arr = S.msgs.get(c.key) || [];
     const lastM = arr[arr.length - 1];
     const lastT = [...S.transfers.values()].filter((t) => !c.public && t.peer === c.key).sort((a, b) => a.ts - b.ts).pop();
-    c.last = lastM && (!lastT || lastM.ts >= lastT.ts) ? { ts: lastM.ts, text: (lastM.mine ? 'Kamu: ' : c.public ? peerName(lastM.peer) + ': ' : '') + lastM.text } : lastT ? { ts: lastT.ts, text: (lastT.direction === 'out' ? 'Kamu mengirim ' : 'File: ') + lastT.name } : null;
+    c.last = lastM && (!lastT || lastM.ts >= lastT.ts) ? { ts: lastM.ts, text: (lastM.mine ? 'Kamu: ' : c.public ? peerName(lastM.peer) + ': ' : '') + (lastM.deleted ? 'Pesan dihapus' : lastM.text) } : lastT ? { ts: lastT.ts, text: (lastT.direction === 'out' ? 'Kamu mengirim ' : 'File: ') + lastT.name } : null;
     c.unread = unread(c.key);
   }
   const rest = out.slice(1).sort((a, b) => (b.p.online - a.p.online) || ((b.last?.ts || 0) - (a.last?.ts || 0)) || a.name.localeCompare(b.name));
@@ -288,13 +308,67 @@ function renderList() {
     return `<button class="ci up${!c.public && !c.p.online ? ' off' : ''}" style="animation-delay:${Math.min(i, 10) * 0.04}s" data-key="${esc(c.key)}">${av}<div class="meta"><div class="r1"><span class="nm">${esc(c.name)}</span><span class="tm">${listTime(c.last?.ts)}</span></div><div class="r1">${pv}${c.unread ? `<span class="badge${c.public ? ' amber' : ''}">${c.unread}</span>` : ''}</div></div></button>`;
   };
   const first = !$('#chatList').dataset.drawn;
-  $('#chatList').innerHTML = list.map(row).join('') + (S.peers.size ? '' : `<div class="empty">Belum ada orang lain yang online. Orang yang membuka Sapaku di jaringan ini akan muncul di sini.</div>`);
+  let found = '';
+  if (q.length >= 2 && S.found.length) {
+    found = `<div class="sec">PESAN · ${S.found.length}</div>` + S.found.map((m) => {
+      const k = keyOf(m);
+      const name = k === PUBLIC ? 'Ruang Umum' : peerName(k);
+      const av = k === PUBLIC ? `<span class="av public">${ICON.mega}</span>` : avatar(k, name);
+      const who = m.mine ? 'Kamu: ' : k === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
+      return `<button class="ci found" data-key="${esc(k)}" data-mid="${m.id}">${av}<div class="meta"><div class="r1"><span class="nm">${esc(name)}</span><span class="tm">${listTime(m.ts)}</span></div><div class="r1"><div class="pv">${esc(who)}${hiText(m.text, q)}</div></div></div></button>`;
+    }).join('');
+  }
+  $('#chatList').innerHTML = list.map(row).join('') + found + (q.length >= 2 && !list.length && !found ? `<div class="empty">Tidak ada orang atau pesan yang cocok.</div>` : '') + (S.peers.size ? '' : `<div class="empty">Belum ada orang lain yang online. Orang yang membuka Sapaku di jaringan ini akan muncul di sini.</div>`);
   if (!first) $('#chatList').querySelectorAll('.up').forEach((el) => el.classList.remove('up'));
   $('#chatList').dataset.drawn = '1';
   renderDots();
 }
-$('#chatList').onclick = (e) => { const b = e.target.closest('[data-key]'); if (b) openChat(b.dataset.key); };
-$('#q').oninput = (e) => { S.q = e.target.value; renderList(); };
+$('#chatList').onclick = (e) => {
+  const b = e.target.closest('[data-key]');
+  if (!b) return;
+  openChat(b.dataset.key);
+  if (b.dataset.mid) setTimeout(() => jumpTo(b.dataset.mid), 420);
+};
+let searchTimer = null;
+$('#q').oninput = (e) => {
+  S.q = e.target.value;
+  renderList();
+  clearTimeout(searchTimer);
+  const q = S.q.trim();
+  if (q.length < 2) { S.found = []; return; }
+  searchTimer = setTimeout(async () => {
+    try { S.found = await call('search', { text: q }); } catch { S.found = []; }
+    if (S.q.trim() === q) renderList();
+  }, 250);
+};
+function hiText(text, q) {
+  const t = text.replace(/\s+/g, ' ');
+  const i = t.toLowerCase().indexOf(q);
+  if (i < 0) return esc(t);
+  const from = Math.max(0, i - 20);
+  return (from ? '…' : '') + esc(t.slice(from, i)) + '<mark>' + esc(t.slice(i, i + q.length)) + '</mark>' + esc(t.slice(i + q.length, i + q.length + 60));
+}
+function findMsg(id) {
+  for (const arr of S.msgs.values()) { const m = arr.find((x) => x.id === id); if (m) return m; }
+  return quoteCache.get(id);
+}
+function jumpTo(id) {
+  const el = document.getElementById('m-' + id);
+  if (!el) { toast('Pesan lama', 'Pesan itu tidak ada di riwayat yang dimuat'); return; }
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
+const quoteCache = new Map();
+function quoteHtml(id) {
+  const q = findMsg(id);
+  if (q === undefined) {
+    quoteCache.set(id, null);
+    call('message', { id }).then((m) => { quoteCache.set(id, m); if (m && S.active) renderTimeline(); }).catch(() => {});
+  }
+  const who = !q ? '' : q.mine ? 'Kamu' : peerName(q.peer);
+  const text = !q ? 'Pesan tidak tersedia' : q.deleted ? 'Pesan dihapus' : q.text.replace(/\s+/g, ' ').slice(0, 140);
+  return `<div class="quote" data-jump="${id}"${q && !q.mine ? ` style="--qc:${colorOf(q.peer)}"` : ''}>${who ? `<b>${esc(who)}</b>` : ''}<span>${esc(text)}</span></div>`;
+}
 
 function renderDots() {
   const any = chats().some((c) => c.unread);
@@ -319,6 +393,7 @@ function setTab(t) {
 // ---------- chat ----------
 function openChat(k) {
   const wasOpen = !!S.active;
+  if (S.active !== k) setReply(null);
   S.active = k;
   S.rendered = new Set();
   $('#msg').value = ''; autosize();
@@ -388,8 +463,9 @@ function renderTimeline(jump) {
       const m = it.m;
       const from = k === PUBLIC && !m.mine && lastFrom !== m.peer ? `<div class="from" style="color:${colorOf(m.peer)}">${esc(peerName(m.peer))}</div>` : '';
       lastFrom = m.mine ? null : m.peer;
-      const tick = m.mine ? (k === PUBLIC ? '' : m.delivered ? ICON.checks : ICON.clock) : '';
-      html += `<div class="row${m.mine ? ' mine' : ''}${isNew ? ' new' : ''}">${from}<div class="bub${m.mine ? ' out' : ''}">${linkify(m.text)}</div><div class="stamp">${hhmm(m.ts)}${tick}</div></div>`;
+      const tick = m.mine && !m.deleted ? (k === PUBLIC ? '' : m.read ? `<span class="rd" role="img" aria-label="Dibaca">${ICON.checks}</span>` : m.delivered ? `<span role="img" aria-label="Terkirim">${ICON.checks}</span>` : `<span role="img" aria-label="Menunggu">${ICON.clock}</span>`) : '';
+      const body = m.deleted ? `<span class="gone">${m.mine ? 'Kamu menghapus pesan ini' : 'Pesan ini dihapus'}</span>` : (m.replyTo ? quoteHtml(m.replyTo) : '') + linkify(m.text);
+      html += `<div class="row${m.mine ? ' mine' : ''}${isNew ? ' new' : ''}" id="m-${m.id}" data-mid="${m.id}">${from}<div class="bub${m.mine ? ' out' : ''}">${body}</div><div class="stamp">${hhmm(m.ts)}${tick}</div></div>`;
     } else {
       lastFrom = null;
       const mine = it.kind === 'u' || it.t.direction === 'out';
@@ -449,7 +525,66 @@ function updateTransfer(t) {
   if (el && t.state === 'active') el.innerHTML = fileCard(t);
   else renderTimeline();
 }
+// Hold a message (or right click) for Balas, Salin, Hapus.
+(() => {
+  const tl = $('#timeline');
+  let timer = null, x0 = 0, y0 = 0;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  tl.addEventListener('touchstart', (e) => {
+    const row = e.target.closest('.row[data-mid]');
+    if (!row || e.target.closest('a,button')) return;
+    const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY;
+    timer = setTimeout(() => { timer = null; openMsgSheet(row.dataset.mid); }, 480);
+  }, { passive: true });
+  tl.addEventListener('touchmove', (e) => { const t = e.touches[0]; if (Math.hypot(t.clientX - x0, t.clientY - y0) > 10) cancel(); }, { passive: true });
+  tl.addEventListener('touchend', cancel);
+  tl.addEventListener('contextmenu', (e) => { const row = e.target.closest('.row[data-mid]'); if (row) { e.preventDefault(); openMsgSheet(row.dataset.mid); } });
+})();
+function openMsgSheet(id) {
+  const m = findMsg(id);
+  if (!m || m.deleted) return;
+  if (navigator.vibrate) navigator.vibrate(10);
+  const k = keyOf(m);
+  const item = (a, t, cls = '') => `<button class="sheet-item${cls}" data-a="${a}">${t}</button>`;
+  $('#msgSheetBody').innerHTML = `<div class="sheet-quote">${esc(m.text.replace(/\s+/g, ' ').slice(0, 120))}</div>`
+    + item('reply', 'Balas') + item('copy', 'Salin teks') + item('me', 'Hapus untuk saya', ' danger')
+    + (m.mine ? item('all', k === PUBLIC ? 'Hapus untuk semua yang online' : 'Hapus untuk semua', ' danger') : '');
+  $('#scrim').hidden = false; $('#msgSheet').hidden = false;
+  $('#msgSheetBody').onclick = async (e) => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    closeSheet();
+    try {
+      if (b.dataset.a === 'reply') setReply({ key: k, id: m.id });
+      if (b.dataset.a === 'copy') { await navigator.clipboard.writeText(m.text); toast('Disalin', 'Teks pesan sudah disalin'); }
+      if (b.dataset.a === 'me') {
+        if (!confirm('Hapus pesan ini dari perangkat ini? Orang lain tetap melihatnya.')) return;
+        await call('delete', { id: m.id, all: false });
+        S.msgs.set(k, (S.msgs.get(k) || []).filter((x) => x.id !== m.id));
+        renderTimeline(); renderList();
+      }
+      if (b.dataset.a === 'all') {
+        if (!confirm(k === PUBLIC ? 'Hapus untuk semua? Pesan hilang di perangkat semua orang yang sedang online.' : 'Hapus untuk semua? Pesan hilang juga di perangkat penerima.')) return;
+        await call('delete', { id: m.id, all: true });
+        m.deleted = true; m.text = '';
+        renderTimeline(); renderList();
+      }
+    } catch (er) { fail(er); }
+  };
+}
+function setReply(r) {
+  S.replyTo = r;
+  const bar = $('#replyBar');
+  const m = r && findMsg(r.id);
+  if (!m) { S.replyTo = null; bar.hidden = true; bar.innerHTML = ''; return; }
+  bar.innerHTML = `<div class="quote"${m.mine ? '' : ` style="--qc:${colorOf(m.peer)}"`}><b>Membalas ${esc(m.mine ? 'diri sendiri' : peerName(m.peer))}</b><span>${esc(m.text.replace(/\s+/g, ' ').slice(0, 140))}</span></div><button class="ib" id="replyX" aria-label="Batal membalas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+  bar.hidden = false;
+  $('#replyX').onclick = () => setReply(null);
+  msgEl.focus();
+}
 $('#timeline').onclick = async (e) => {
+  const q = e.target.closest('[data-jump]');
+  if (q) return jumpTo(q.dataset.jump);
   const b = e.target.closest('[data-act]');
   if (!b) return;
   b.disabled = true;
@@ -479,8 +614,10 @@ async function send() {
   msgEl.value = ''; autosize();
   msgEl.focus();
   sendTyping(false);
+  const replyTo = S.replyTo && S.replyTo.key === k ? S.replyTo.id : null;
   try {
-    const m = await call('send', { peer: k === PUBLIC ? null : k, text });
+    const m = await call('send', { peer: k === PUBLIC ? null : k, text, replyTo });
+    setReply(null);
     const arr = S.msgs.get(k) || [];
     if (!arr.some((x) => x.id === m.id)) arr.push(m);
     S.msgs.set(k, arr);
@@ -497,7 +634,7 @@ function openSheet() {
   $('#sheetTitle').textContent = `Kirim ke ${peerName(S.active)}`;
   $('#scrim').hidden = false; $('#sheet').hidden = false;
 }
-function closeSheet() { $('#scrim').hidden = true; $('#sheet').hidden = true; }
+function closeSheet() { $('#scrim').hidden = true; $('#sheet').hidden = true; $('#msgSheet').hidden = true; }
 $('#attachBtn').onclick = openSheet;
 $('#scrim').onclick = closeSheet;
 $('#pickMedia').onclick = () => { closeSheet(); $('#fileMedia').click(); };
