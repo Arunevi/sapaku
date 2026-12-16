@@ -59,7 +59,7 @@ pub struct ContactPref {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 fn room_str(r: Room) -> &'static str {
@@ -119,7 +119,9 @@ impl Store {
                id TEXT PRIMARY KEY, name TEXT NOT NULL, admin TEXT NOT NULL, members TEXT NOT NULL,
                rev INTEGER NOT NULL, left_group INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS group_outbox(
-               msg_id TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(msg_id, member));",
+               msg_id TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(msg_id, member));
+             -- v0.1.14: names of contacts that came from an imported backup (no key yet).
+             CREATE TABLE IF NOT EXISTS contact_names(id TEXT PRIMARY KEY, name TEXT NOT NULL);",
         )?;
         Ok(Self { db })
     }
@@ -214,7 +216,7 @@ impl Store {
         self.select("deleted=0 AND text LIKE ?1 ESCAPE '\\' ORDER BY ts DESC LIMIT ?2", params![like, limit as i64])
     }
 
-    fn select(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<ChatMessage>> {
+    pub(crate) fn select(&self, filter: &str, p: impl rusqlite::Params) -> Result<Vec<ChatMessage>> {
         let mut st = self.db.prepare(&format!("SELECT {COLS} FROM messages WHERE {filter}"))?;
         let rows = st.query_map(p, row_message)?.collect::<Result<_, _>>()?;
         Ok(rows)

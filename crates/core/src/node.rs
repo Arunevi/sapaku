@@ -758,6 +758,51 @@ impl Node {
             let addr = lock(&self.inner.peers).get(&id).and_then(|p| p.addr).unwrap_or(addr);
             self.try_dial(id, addr);
         }
+        // Contacts that only came with an imported backup: listed by name, nothing to dial.
+        let named = lock(&self.inner.store).imported_contacts().unwrap_or_default();
+        for (id, name) in named {
+            self.show_named_contact(id, name);
+        }
+    }
+
+    fn show_named_contact(&self, id: Uuid, name: String) {
+        if id != self.my_id() && !lock(&self.inner.peers).contains_key(&id) {
+            self.update_peer(id, |p| p.name = name);
+        }
+    }
+
+    // ---------- backup (export / import of chat history) ----------
+
+    /// Chat history in `scope`, ready to be written to a `.sapaku` file.
+    pub fn export_backup(&self, scope: &crate::backup::Scope) -> Result<crate::backup::Backup> {
+        let p = self.profile();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        lock(&self.inner.store).export((p.id, p.name), scope, now)
+    }
+
+    /// A finished file: its name and bytes. `txt` = readable text (`tz_min`: reader's UTC
+    /// offset in minutes) instead of the importable `.sapaku`.
+    pub fn export_file(&self, scope: &str, txt: bool, tz_min: i32) -> Result<(String, Vec<u8>)> {
+        let sc = crate::backup::Scope::parse(scope)?;
+        let b = self.export_backup(&sc)?;
+        let title = b.chat_title(&sc);
+        if txt {
+            let t = b.to_text(tz_min, &format!("Chat Sapaku: {title}"));
+            Ok((crate::backup::file_name(&title, b.exported_at, "txt"), t.into_bytes()))
+        } else {
+            Ok((crate::backup::file_name(&title, b.exported_at, "sapaku"), b.to_json()?))
+        }
+    }
+
+    /// Merges a backup file into this device's history. The error `akun-lain:<name>` means
+    /// the file belongs to another account; call again with `allow_other_owner` to confirm.
+    pub fn import_backup(&self, bytes: &[u8], allow_other_owner: bool) -> Result<crate::backup::ImportReport> {
+        let b = crate::backup::Backup::parse(bytes)?;
+        let rep = lock(&self.inner.store).import(&b, self.my_id(), allow_other_owner)?;
+        for c in &rep.added_contacts {
+            self.show_named_contact(c.id, c.name.clone());
+        }
+        Ok(rep)
     }
 
     /// Tell others we're leaving. Call before the app exits.

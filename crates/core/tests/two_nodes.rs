@@ -362,3 +362,30 @@ async fn group_message_waits_for_offline_member() {
     let got = wait_for(&mut b2rx, |e| match e { Event::Message(x) if x.id == m.id => Some(x.clone()), _ => None }).await;
     assert_eq!(got.group, Some(g.id));
 }
+
+#[tokio::test]
+async fn backup_moves_history_to_a_fresh_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    let aid = a.profile().id;
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    let sent = a.send_direct(bid, "halo budi".into()).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Delivered { msg_id } if *msg_id == sent.id).then_some(())).await;
+
+    let (name, bytes) = a.export_file("all", false, 0).unwrap();
+    assert!(name.ends_with(".sapaku"));
+
+    // Same person on a new install: a new id, so the file must be confirmed first.
+    let (c, _crx) = node(tmp.path(), "andi-baru").await;
+    let err = c.import_backup(&bytes, false).unwrap_err().to_string();
+    assert_eq!(err, "akun-lain:andi");
+    let rep = c.import_backup(&bytes, true).unwrap();
+    assert_eq!((rep.new_messages, rep.new_contacts), (1, 1));
+    assert_eq!(c.history(Some(bid), 10).unwrap()[0].text, "halo budi");
+    // The contact shows up in the list by name, offline and without a key.
+    let p = c.peers().into_iter().find(|p| p.id == bid).expect("contact listed");
+    assert_eq!((p.name.as_str(), p.online, p.fingerprint.is_none()), ("budi", false, true));
+    assert_eq!(c.import_backup(&bytes, true).unwrap().new_messages, 0);
+}

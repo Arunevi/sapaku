@@ -137,6 +137,29 @@ async fn phone_joins_chats_and_swaps_files() {
     let h = ws_wait(&mut ws, |v| v["re"] == 2).await;
     assert_eq!(h["data"].as_array().unwrap().len(), 2);
 
+    // Backup: export the chat, import it again (nothing new), a foreign file needs confirmation.
+    ws.send(Message::Text(json!({"re":30,"op":"exportChats","text":"all"}).to_string().into())).await.unwrap();
+    let ex = ws_wait(&mut ws, |v| v["re"] == 30).await;
+    assert_eq!(ex["ok"], true, "{ex}");
+    let file = ex["data"]["data"].as_str().unwrap().to_string();
+    assert!(ex["data"]["name"].as_str().unwrap().ends_with(".sapaku"));
+    let parsed: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(parsed["owner"]["name"], "Rika");
+    assert_eq!(parsed["messages"].as_array().unwrap().len(), 2);
+    ws.send(Message::Text(json!({"re":31,"op":"exportChats","text":format!("direct:{budi_id}"),"all":true,"tz":420}).to_string().into())).await.unwrap();
+    let tx = ws_wait(&mut ws, |v| v["re"] == 31).await;
+    assert!(tx["data"]["data"].as_str().unwrap().contains("Budi: halo rika"), "{tx}");
+    ws.send(Message::Text(json!({"re":32,"op":"importChats","text":file}).to_string().into())).await.unwrap();
+    let im = ws_wait(&mut ws, |v| v["re"] == 32).await;
+    assert_eq!((im["data"]["newMessages"].as_u64(), im["data"]["existingMessages"].as_u64()), (Some(0), Some(2)), "{im}");
+    let mut foreign = parsed.clone();
+    foreign["owner"]["id"] = json!(uuid::Uuid::new_v4());
+    foreign["owner"]["name"] = json!("Orang Lain");
+    ws.send(Message::Text(json!({"re":33,"op":"importChats","text":foreign.to_string()}).to_string().into())).await.unwrap();
+    let fe = ws_wait(&mut ws, |v| v["re"] == 33).await;
+    assert_eq!(fe["ok"], false);
+    assert!(fe["error"].as_str().unwrap().contains("akun-lain:Orang Lain"), "{fe}");
+
     // phone uploads a photo for Budi
     let photo: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let (s, _, t) = http(port, "POST", &format!("/api/upload/{budi_id}?name=foto%20rapat.jpg"), Some(&cookie), &photo).await;

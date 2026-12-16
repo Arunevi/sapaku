@@ -424,6 +424,8 @@ function toggleChatMenu(key, anchor) {
     items.push(['star', ICON.star, pr.star ? 'Hapus bintang' : 'Tandai berbintang']);
   }
   items.push(['mute', ICON.mute, pr.mute ? 'Bunyikan lagi' : 'Bisukan chat']);
+  items.push(['xport', ICON.down, 'Ekspor chat ini']);
+  items.push(['xtxt', ICON.down, 'Simpan sebagai teks (.txt)']);
   const m = document.createElement('div');
   m.id = 'chatMenu';
   m.className = 'menu cmenu';
@@ -439,6 +441,8 @@ function toggleChatMenu(key, anchor) {
     closeChatMenu();
     if (it.dataset.a === 'nick') return showNickDialog(key);
     if (it.dataset.a === 'info') return openGroupInfo(gid(key));
+    if (it.dataset.a === 'xport') return exportChats(scopeOf(key), false);
+    if (it.dataset.a === 'xtxt') return exportChats(scopeOf(key), true);
     if (it.dataset.a === 'star') await savePref(key, { star: !pr.star });
     if (it.dataset.a === 'mute') {
       await savePref(key, { mute: !pr.mute });
@@ -475,6 +479,72 @@ function showNickDialog(key) {
   box.onclick = (e) => { if (e.target === box) close(); };
   box.hidden = false;
   setTimeout(() => { inp.focus(); inp.select(); }, 50);
+}
+
+// ---------- cadangan chat: ekspor dan impor ----------
+const scopeOf = (key) => (key === PUBLIC ? 'public' : isGroup(key) ? 'group:' + gid(key) : 'direct:' + key);
+// txt: teks yang enak dibaca (tidak bisa diimpor); selain itu file .sapaku untuk cadangan.
+async function exportChats(scope, txt) {
+  try {
+    const tzMin = -new Date().getTimezoneOffset();
+    let path = null;
+    if (!MOBILE) {
+      const name = await invoke('export_name', { scope, txt });
+      path = await T.dialog.save({ defaultPath: name, filters: [{ name: txt ? 'Teks' : 'Cadangan chat Sapaku', extensions: [txt ? 'txt' : 'sapaku'] }] });
+      if (!path) return;
+    }
+    const out = await invoke('export_chats', { scope, txt, tzMin, path });
+    toast('Chat diekspor', MOBILE ? `Tersimpan di folder unduhan: ${out.split('/').pop()}` : out);
+    if (MOBILE) invoke('open_file', { path: out, share: true }).catch(() => {});
+  } catch (e) { err(e); }
+}
+function pickBackupFile() {
+  if (!MOBILE) return T.dialog.open({ multiple: false, directory: false, filters: [{ name: 'Cadangan chat Sapaku', extensions: ['sapaku', 'json'] }] });
+  return new Promise((resolve, reject) => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return resolve(null);
+      try { resolve((await stageFiles([f]))[0]); } catch (e) { reject(e); }
+    };
+    inp.click();
+  });
+}
+async function importChats() {
+  try {
+    const path = await pickBackupFile();
+    if (!path) return;
+    let allowOther = false;
+    for (;;) {
+      try {
+        const r = await invoke('import_chats', { path, allowOther });
+        const parts = [`${r.newMessages} pesan baru`, `${r.existingMessages} sudah ada`];
+        if (r.removedMessages) parts.push(`${r.removedMessages} ditandai dihapus`);
+        if (r.newContacts) parts.push(`${r.newContacts} kontak baru`);
+        if (r.skipped) parts.push(`${r.skipped} dilewati`);
+        toast('Impor selesai', parts.join(' · '));
+        await reloadChats();
+        return;
+      } catch (e) {
+        const m = String(e).match(/akun-lain:(.*)/);
+        if (!m || allowOther) throw e;
+        if (!confirm(`Cadangan ini dibuat oleh akun "${m[1]}", bukan akun ini. Impor tetap dilanjutkan? Pesan lama tetap aman dan tidak ditimpa.`)) return;
+        allowOther = true;
+      }
+    }
+  } catch (e) { err(e); }
+}
+async function reloadChats() {
+  S.msgs.clear();
+  S.loaded.clear();
+  try {
+    (await invoke('list_groups')).forEach((g) => S.groups.set(g.id, g));
+    await Promise.all([...S.groups.keys()].map((id) => loadHistory('g:' + id).then((h) => mergeHistory('g:' + id, h)).catch(() => {})));
+  } catch (_) { /* older core */ }
+  await refreshPeers();
+  await openChat(S.active || PUBLIC, false);
+  setView('settings');
 }
 
 // ---------- groups ----------
@@ -960,6 +1030,7 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
   </div>`;
@@ -981,6 +1052,8 @@ function renderSettings() {
     const b = $('#fIpBtn'); b.disabled = true;
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
+  $('#fExport').onclick = () => exportChats('all', false);
+  $('#fImport').onclick = importChats;
   $('#fUpd').onclick = () => checkUpdate(true);
   if (S.updNote) $('#updState').textContent = S.updNote;
   $('#fSoundTest').onclick = () => chime(true);

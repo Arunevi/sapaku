@@ -129,13 +129,13 @@ function anim(el, cls, ms) { el.classList.add(cls); setTimeout(() => el.classLis
 // ---------- connection ----------
 let ws = null, wsReady = false, rid = 0, retry = 0, retryTimer = null;
 const pending = new Map();
-function call(op, args = {}) {
+function call(op, args = {}, timeout = 15000) {
   return new Promise((res, rej) => {
     if (!ws || !wsReady) return rej(new Error('Belum tersambung ke komputer'));
     const re = ++rid;
     pending.set(re, { res, rej });
     ws.send(JSON.stringify({ re, op, ...args }));
-    setTimeout(() => { if (pending.delete(re)) rej(new Error('Komputer tidak menjawab')); }, 15000);
+    setTimeout(() => { if (pending.delete(re)) rej(new Error('Komputer tidak menjawab')); }, timeout);
   });
 }
 function connBanner(text) {
@@ -508,8 +508,9 @@ function renderHead() {
   msgEl.disabled = out;
   msgEl.placeholder = out ? 'Kamu sudah keluar dari grup ini' : 'Tulis pesan…';
   $('#attachBtn').hidden = k === PUBLIC || isGroup(k);
-  $('#callBtns').innerHTML = k === PUBLIC || isGroup(k) ? '' : calls.buttons('ib');
+  $('#callBtns').innerHTML = (k === PUBLIC || isGroup(k) ? '' : calls.buttons('ib')) + `<button class="ib" id="exportBtn" aria-label="Ekspor chat ini" title="Ekspor chat ini"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>`;
   $('#callBtns').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => calls.start(k, b.dataset.call === 'video'); });
+  $('#exportBtn').onclick = () => openExportSheet(k);
 }
 
 function items(k) {
@@ -827,6 +828,66 @@ function renderFiles() {
 }
 $('#fileList').onclick = (e) => { const a = e.target.closest('[data-open]'); if (a) { e.preventDefault(); openChat(a.dataset.open); } };
 
+// ---------- cadangan chat ----------
+const scopeOf = (k) => (k === PUBLIC ? 'public' : isGroup(k) ? 'group:' + gid(k) : 'direct:' + k);
+function saveText(name, data, mime) {
+  const url = URL.createObjectURL(new Blob([data], { type: mime }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+// txt: readable text; otherwise a .sapaku backup that can be imported again.
+async function exportChats(scope, txt) {
+  try {
+    const r = await call('exportChats', { text: scope, all: txt, tz: -new Date().getTimezoneOffset() }, 120000);
+    saveText(r.name, r.data, txt ? 'text/plain' : 'application/json');
+    toast('Chat diekspor', r.name);
+  } catch (e) { fail(e); }
+}
+function openExportSheet(k) {
+  const item = (a, t) => `<button class="sheet-item" data-a="${a}">${t}</button>`;
+  $('#msgSheetBody').innerHTML = `<div class="sheet-quote">Ekspor chat ini</div>` + item('sapaku', 'Cadangan (.sapaku)') + item('txt', 'Teks yang bisa dibaca (.txt)');
+  $('#scrim').hidden = false; $('#msgSheet').hidden = false;
+  $('#msgSheetBody').onclick = (e) => {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    closeSheet();
+    exportChats(scopeOf(k), b.dataset.a === 'txt');
+  };
+}
+function importChats() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    try {
+      if (f.size > 64 * 1048576) throw new Error('File terlalu besar');
+      const text = await f.text();
+      let allow = false;
+      for (;;) {
+        try {
+          const r = await call('importChats', { text, all: allow }, 120000);
+          const parts = [`${r.newMessages} pesan baru`, `${r.existingMessages} sudah ada`];
+          if (r.removedMessages) parts.push(`${r.removedMessages} ditandai dihapus`);
+          if (r.newContacts) parts.push(`${r.newContacts} kontak baru`);
+          if (r.skipped) parts.push(`${r.skipped} dilewati`);
+          toast('Impor selesai', parts.join(' · '));
+          setTimeout(() => location.reload(), 1500);
+          return;
+        } catch (e) {
+          const m = String(e && e.message ? e.message : e).match(/akun-lain:(.*)/);
+          if (!m || allow) throw e;
+          if (!confirm(`Cadangan ini dibuat oleh akun "${m[1]}", bukan akun ini. Impor tetap dilanjutkan? Pesan lama tetap aman dan tidak ditimpa.`)) return;
+          allow = true;
+        }
+      }
+    } catch (e) { fail(e); }
+  };
+  inp.click();
+}
+
 // ---------- me ----------
 function renderMe() {
   if (!S.me) return;
@@ -835,6 +896,7 @@ function renderMe() {
     <div class="card up"><div style="display:flex;gap:14px;align-items:center">${avatar(S.me.id, S.me.name, 'online')}<div><div style="font-size:18px;font-weight:800">${esc(S.me.name)}</div><div class="kv">Lewat komputer <b>${esc(S.host)}</b></div></div></div></div>
     <div class="card up d1"><h3>NAMA</h3><form class="field" id="nameF"><label for="meName" class="sr">Nama</label><input id="meName" maxlength="48" value="${esc(S.me.name)}" autocapitalize="words" enterkeyhint="done"><button class="btn sm" type="submit">Simpan</button></form></div>
     <div class="card up d2"><h3>TAMPILAN</h3><div class="seg">${seg('auto', 'Otomatis')}${seg('light', 'Terang')}${seg('dark', 'Gelap')}</div></div>
+    <div class="card up d3"><h3>CADANGAN CHAT</h3><div class="kv">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke Sapaku ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="exportAll">Ekspor semua</button><button class="btn sm" id="importBtn">Impor…</button></div></div>
     ${standalone() ? '' : `<div class="card up d3"><h3>PASANG DI LAYAR UTAMA</h3><div class="kv">Di Safari, ketuk <b>Bagikan</b> lalu <b>Tambah ke Layar Utama</b>. Sapaku akan terbuka layar penuh seperti aplikasi.</div></div>`}
     <div class="card up d4"><h3>TENTANG</h3><div class="kv">Sapaku Web jalan lewat aplikasi Sapaku di komputer <b>${esc(S.host)}</b>. Kalau komputer itu mati atau Sapaku ditutup, kamu ikut offline.</div><div style="margin-top:12px"><button class="btn sm danger" id="logoutBtn">Keluar dari perangkat ini</button></div></div>`;
   $('#nameF').onsubmit = async (e) => {
@@ -842,6 +904,8 @@ function renderMe() {
     try { S.me = await call('profile', { name: $('#meName').value }); toast('Tersimpan', 'Nama diperbarui'); renderMe(); } catch (er) { fail(er); }
   };
   $('#meView').querySelectorAll('[data-theme]').forEach((b) => (b.onclick = () => setTheme(b.dataset.theme)));
+  $('#exportAll').onclick = () => exportChats('all', false);
+  $('#importBtn').onclick = importChats;
   $('#logoutBtn').onclick = async () => {
     if (!confirm('Keluar dari Sapaku di perangkat ini? Riwayat chat di perangkat ini akan dihapus. Untuk masuk lagi, pindai kode QR di komputer.')) return;
     try { await fetch('/api/logout', { method: 'POST' }); } catch {}
