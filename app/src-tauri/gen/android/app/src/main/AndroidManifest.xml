@@ -9,6 +9,7 @@
     <!-- Pilihan "jalan terus di latar belakang": layanan latar depan + izin bebas penghemat baterai -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Save received files to Download/Sapaku on Android 9 and older -->
@@ -53,6 +54,12 @@
             android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
             android:value="Keeps local network chat connections open so messages and calls from devices on the same Wi-Fi arrive while the app is in the background. Turned on only when the user chooses it." />
         </service>
+
+        <!-- Bagikan layar di panggilan: layanan latar depan jenis mediaProjection, hanya selama berbagi -->
+        <service
+          android:name=".ScreenShareService"
+          android:exported="false"
+          android:foregroundServiceType="mediaProjection" />
 
         <provider
           android:name="androidx.core.content.FileProvider"
