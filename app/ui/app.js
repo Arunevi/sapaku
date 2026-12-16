@@ -27,6 +27,8 @@ const ICON = {
   reply: '<svg viewBox="0 0 24 24"><path d="M10 8 5 12l5 4M5 12h9a5 5 0 0 1 5 5v1"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h9"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  group: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19a6 6 0 0 1 12 0M16 4.6a3.2 3.2 0 0 1 0 6.3M18 13.5a6 6 0 0 1 3 5.5"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   file: '<svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.5"/></svg>',
 };
 const STATUS_ID = { online: 'Online', busy: 'Sibuk', away: 'Pergi' };
@@ -52,6 +54,7 @@ const S = {
   downloadDir: '',
   prefs: new Map(), // key -> { nick, star, mute } (only on this device)
   sound: localStorage.getItem('sound') !== '0',
+  groups: new Map(), // id -> Group (members, name, admin, left)
 };
 const ANDROID = /Android/i.test(navigator.userAgent);
 
@@ -73,7 +76,15 @@ const size = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + 
 const extOf = (name) => { const e = (name.split('.').pop() || '').toUpperCase(); return e && e !== name.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
 const peerName = (id) => S.prefs.get(id)?.nick || S.peers.get(id)?.name || 'Tidak dikenal';
 const prefOf = (key) => S.prefs.get(key) || { key, nick: null, star: false, mute: false };
-const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.peer);
+const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.room === 'group' ? 'g:' + m.group : m.peer);
+// Group chats use the key "g:<id>"; everything else stays a person's id or PUBLIC.
+const isGroup = (key) => typeof key === 'string' && key.startsWith('g:');
+const gid = (key) => key.slice(2);
+const groupOf = (key) => (isGroup(key) ? S.groups.get(gid(key)) : null);
+const groupAv = (sm) => `<span class="av grp${sm ? ' sm' : ''}">${ICON.group}</span>`;
+const chatName = (key) => (key === PUBLIC ? 'Ruang Umum' : isGroup(key) ? groupOf(key)?.name || 'Grup' : peerName(key));
+// Rooms where several people talk: show who wrote each message.
+const isRoom = (key) => key === PUBLIC || isGroup(key);
 const photoOf = (id) => (S.me && id === S.me.id ? S.me.photo : S.peers.get(id)?.photo) || '';
 const avatar = (id, name, st, sm) => {
   const ph = photoOf(id);
@@ -186,8 +197,8 @@ function lastOf(key) {
   const m = l[l.length - 1];
   const t = [...S.transfers.values()].filter((x) => key !== PUBLIC && x.peer === key).sort((a, b) => a.ts - b.ts).pop();
   if (t && (!m || t.ts > m.ts)) return { text: (t.direction === 'out' ? 'Anda: ' : '') + 'File · ' + t.name, ts: t.ts };
-  if (!m) return { text: key === PUBLIC ? 'Pesan untuk semua orang di LAN' : '', ts: 0 };
-  const who = m.mine ? 'Anda: ' : key === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
+  if (!m) return { text: key === PUBLIC ? 'Pesan untuk semua orang di LAN' : isGroup(key) ? (groupOf(key)?.left ? 'Anda sudah keluar' : `${groupOf(key)?.members.length || 0} anggota`) : '', ts: 0 };
+  const who = m.mine ? 'Anda: ' : isRoom(key) ? peerName(m.peer).split(' ')[0] + ': ' : '';
   return { text: who + (m.deleted ? 'Pesan dihapus' : m.text.replace(/\s+/g, ' ')), ts: m.ts };
 }
 function typingNames(key) {
@@ -213,6 +224,12 @@ function renderContacts() {
   };
   const row = (p, cls = '') => item(p.id, avatar(p.id, peerName(p.id), peerSt(p)), peerName(p.id), cls || (p.online ? '' : ' off'));
   let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
+  const groups = [...S.groups.values()].filter((g) => !q || g.name.toLowerCase().includes(q))
+    .sort((a, b) => (a.left - b.left) || lastOf('g:' + b.id).ts - lastOf('g:' + a.id).ts || a.name.localeCompare(b.name));
+  if (groups.length) {
+    h += `<div class="sec-label">GRUP · ${groups.length}</div>`;
+    h += groups.map((g) => item('g:' + g.id, groupAv(), g.name, g.left ? ' off' : '')).join('');
+  }
   if (starred.length) {
     h += `<div class="sec-label">BERBINTANG · ${starred.length}</div>`;
     h += starred.map((p) => row(p)).join('');
@@ -228,11 +245,11 @@ function renderContacts() {
     h += `<div class="sec-label">PESAN · ${S.found.length}</div>`;
     h += S.found.map((m) => {
       const key = keyOf(m);
-      const name = key === PUBLIC ? 'Ruang Umum' : peerName(key);
-      const who = m.mine ? 'Anda: ' : key === PUBLIC ? peerName(m.peer).split(' ')[0] + ': ' : '';
-      return `<button class="ci found" data-key="${esc(key)}" data-mid="${m.id}">${key === PUBLIC ? `<span class="av public">${ICON.mega}</span>` : avatar(key, name)}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span><span class="tm">${dayShort(m.ts)}</span></span><span class="r1"><span class="pv">${esc(who)}${hiText(m.text, q)}</span></span></span></button>`;
+      const name = chatName(key);
+      const who = m.mine ? 'Anda: ' : isRoom(key) ? peerName(m.peer).split(' ')[0] + ': ' : '';
+      return `<button class="ci found" data-key="${esc(key)}" data-mid="${m.id}">${key === PUBLIC ? `<span class="av public">${ICON.mega}</span>` : isGroup(key) ? groupAv() : avatar(key, name)}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span><span class="tm">${dayShort(m.ts)}</span></span><span class="r1"><span class="pv">${esc(who)}${hiText(m.text, q)}</span></span></span></button>`;
     }).join('');
-  } else if (q.length >= 2 && !peers.length) h += `<div class="empty-list">Tidak ada orang atau pesan yang cocok dengan "${esc(S.search.trim())}".</div>`;
+  } else if (q.length >= 2 && !peers.length && !groups.length) h += `<div class="empty-list">Tidak ada orang atau pesan yang cocok dengan "${esc(S.search.trim())}".</div>`;
   $('#contacts').innerHTML = h;
   updateBadge();
   const n = [...S.peers.values()].filter((p) => p.online).length + 1;
@@ -317,27 +334,40 @@ async function openChat(key, show = true) {
   if (MOBILE && show) { document.body.classList.add('m-open'); mDeeper(); }
   if (!S.loaded.has(key)) {
     try {
-      const h = await invoke('history', { peer: key === PUBLIC ? null : key, limit: 300 });
-      const existing = S.msgs.get(key) || [];
-      const ids = new Set(h.map((m) => m.id));
-      S.msgs.set(key, [...h, ...existing.filter((m) => !ids.has(m.id))]);
-      S.loaded.add(key);
+      const h = await loadHistory(key);
+      mergeHistory(key, h);
     } catch (e) { err(e); }
   }
   S.rendered = new Set();
   renderHead();
   renderTimeline(true);
   renderContacts();
-  $('#msg').placeholder = key === PUBLIC ? 'Kirim ke semua orang yang online…' : `Tulis pesan untuk ${peerName(key).split(' ')[0]}…`;
-  $('#attachBtn').hidden = key === PUBLIC;
-  $('#composerHint').textContent = key === PUBLIC ? 'Enter untuk kirim · pesan diterima semua orang yang sedang online' : 'Enter untuk kirim · Shift+Enter baris baru · seret file ke sini';
-  if (!MOBILE) $('#msg').focus();
+  applyComposer();
+  if (!MOBILE && !$('#msg').disabled) $('#msg').focus();
   markRead();
+}
+function mergeHistory(key, h) {
+  const existing = S.msgs.get(key) || [];
+  const ids = new Set(h.map((m) => m.id));
+  S.msgs.set(key, [...h, ...existing.filter((m) => !ids.has(m.id))]);
+  S.loaded.add(key);
+}
+const loadHistory = (key) => (isGroup(key) ? invoke('group_history', { id: gid(key), limit: 300 }) : invoke('history', { peer: key === PUBLIC ? null : key, limit: 300 }));
+// Placeholder, file button and hint for the open chat. A group I left can be read, not written to.
+function applyComposer() {
+  const key = S.active, g = groupOf(key), box = $('#msg');
+  box.disabled = !!(g && g.left);
+  box.placeholder = key === PUBLIC ? 'Kirim ke semua orang yang online…' : g ? (g.left ? 'Anda sudah tidak ada di grup ini' : `Tulis pesan untuk grup ${g.name}…`) : `Tulis pesan untuk ${peerName(key).split(' ')[0]}…`;
+  $('#attachBtn').hidden = isRoom(key);
+  $('#sendBtn').disabled = box.disabled;
+  $('#composerHint').textContent = key === PUBLIC ? 'Enter untuk kirim · pesan diterima semua orang yang sedang online'
+    : g ? (g.left ? 'Riwayat grup tetap tersimpan di perangkat ini' : 'Enter untuk kirim · anggota yang offline menerimanya saat online lagi')
+    : 'Enter untuk kirim · Shift+Enter baris baru · seret file ke sini';
 }
 // Tell the other person their messages were read, while the chat is really on screen.
 function markRead() {
   const key = S.active;
-  if (!key || key === PUBLIC || !chatVisible(key)) return;
+  if (!key || isRoom(key) || !chatVisible(key)) return;
   if (!(S.msgs.get(key) || []).some((m) => !m.mine && !m.read && !m.deleted)) return;
   invoke('mark_read', { peer: key }).then((n) => {
     if (n) (S.msgs.get(key) || []).forEach((m) => { if (!m.mine) m.read = true; });
@@ -350,6 +380,18 @@ function renderHead() {
   if (key === PUBLIC) {
     const n = [...S.peers.values()].filter((p) => p.online).length;
     $('#chatHead').innerHTML = `${backBtn()}<span class="av public">${ICON.mega}</span><div class="meta"><h2>Ruang Umum${prefOf(PUBLIC).mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : ''}</h2><div class="sub">Diterima ${n} orang yang sedang online</div></div>${moreBtn()}`;
+    bindBack();
+    bindMore(key);
+    return;
+  }
+  if (isGroup(key)) {
+    const g = groupOf(key) || { name: 'Grup', members: [], left: true };
+    const me = S.me?.id;
+    const on = g.members.filter((m) => m !== me && S.peers.get(m)?.online).length;
+    const names = g.members.filter((m) => m !== me).map((m) => peerName(m).split(' ')[0]);
+    const sub = g.left ? 'Anda sudah tidak ada di grup ini' : `${g.members.length} anggota · ${on} online · Anda${names.length ? ', ' + names.slice(0, 4).join(', ') + (names.length > 4 ? ', …' : '') : ''}`;
+    $('#chatHead').innerHTML = `${backBtn()}${groupAv()}<button class="meta gmeta" id="groupInfoBtn" title="Info grup"><h2>${esc(g.name)}${prefOf(key).mute ? ` <span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : ''}</h2><div class="sub">${esc(sub)}</div></button>${moreBtn()}`;
+    $('#groupInfoBtn').onclick = () => openGroupInfo(gid(key));
     bindBack();
     bindMore(key);
     return;
@@ -376,7 +418,8 @@ function toggleChatMenu(key, anchor) {
   if ($('#chatMenu')) { closeChatMenu(); return; }
   const pr = prefOf(key);
   const items = [];
-  if (key !== PUBLIC) {
+  if (isGroup(key)) items.push(['info', ICON.group, 'Info grup']);
+  if (key !== PUBLIC && !isGroup(key)) {
     items.push(['nick', ICON.pen, pr.nick ? 'Ubah nama panggilan' : 'Beri nama panggilan']);
     items.push(['star', ICON.star, pr.star ? 'Hapus bintang' : 'Tandai berbintang']);
   }
@@ -385,7 +428,7 @@ function toggleChatMenu(key, anchor) {
   m.id = 'chatMenu';
   m.className = 'menu cmenu';
   m.setAttribute('role', 'menu');
-  m.innerHTML = items.map(([a, ic, t]) => `<button role="menuitem" data-a="${a}">${ic}<span>${t}</span></button>`).join('') + `<div class="menu-note">Hanya terlihat di perangkat ini</div>`;
+  m.innerHTML = items.map(([a, ic, t]) => `<button role="menuitem" data-a="${a}">${ic}<span>${t}</span></button>`).join('') + `<div class="menu-note">${isGroup(key) ? 'Bisukan hanya berlaku di perangkat ini' : 'Hanya terlihat di perangkat ini'}</div>`;
   document.body.appendChild(m);
   const r = anchor.getBoundingClientRect();
   m.style.top = r.bottom + 6 + 'px';
@@ -395,6 +438,7 @@ function toggleChatMenu(key, anchor) {
     if (!it) return;
     closeChatMenu();
     if (it.dataset.a === 'nick') return showNickDialog(key);
+    if (it.dataset.a === 'info') return openGroupInfo(gid(key));
     if (it.dataset.a === 'star') await savePref(key, { star: !pr.star });
     if (it.dataset.a === 'mute') {
       await savePref(key, { mute: !pr.mute });
@@ -433,6 +477,97 @@ function showNickDialog(key) {
   setTimeout(() => { inp.focus(); inp.select(); }, 50);
 }
 
+// ---------- groups ----------
+// One dialog for "new group" and "group info". Members are people this device has met.
+let openGroupId = null;
+const byPeerName = (a, b) => peerName(a).localeCompare(peerName(b));
+const pickRow = (id) => { const p = S.peers.get(id); return `<label class="pick">${avatar(id, peerName(id), p ? peerSt(p) : 'offline', true)}<span class="nm">${esc(peerName(id))}</span><input type="checkbox" value="${esc(id)}"></label>`; };
+function showGroupModal(html) {
+  const box = $('#groupModal');
+  $('#groupBody').innerHTML = html;
+  box.hidden = false;
+  box.onclick = (e) => { if (e.target === box) closeGroupModal(); };
+}
+function closeGroupModal() { $('#groupModal').hidden = true; openGroupId = null; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#groupModal').hidden) closeGroupModal(); });
+function openNewGroup() {
+  closeChatMenu();
+  const people = [...S.peers.keys()].sort(byPeerName);
+  showGroupModal(`<div class="updtag">Grup baru</div>
+    <h3>Buat grup</h3>
+    <div class="field"><label for="gName">Nama grup</label><input id="gName" maxlength="60" autocomplete="off" placeholder="Misalnya Tim Keuangan"></div>
+    <div class="gsec">PILIH ANGGOTA</div>
+    <div class="gpick" id="gPick">${people.length ? people.map(pickRow).join('') : '<div class="gnote">Belum ada orang lain yang pernah tersambung.</div>'}</div>
+    <div class="gnote">Pesan dikirim langsung ke tiap anggota. Anggota yang offline menerimanya saat online lagi.</div>
+    <div class="updacts"><button class="pb sec" id="gCancel" type="button">Batal</button><button class="pb pri" id="gCreate" type="button" disabled>Buat grup</button></div>`);
+  const upd = () => { $('#gCreate').disabled = !$('#gName').value.trim() || !$('#gPick').querySelector('input:checked'); };
+  $('#gName').oninput = upd;
+  $('#gPick').onchange = upd;
+  $('#gName').onkeydown = (e) => { if (e.key === 'Enter' && !$('#gCreate').disabled) $('#gCreate').click(); };
+  $('#gCancel').onclick = closeGroupModal;
+  $('#gCreate').onclick = async () => {
+    const members = [...$('#gPick').querySelectorAll('input:checked')].map((i) => i.value);
+    $('#gCreate').disabled = true;
+    try {
+      const g = await invoke('create_group', { name: $('#gName').value, members });
+      S.groups.set(g.id, g);
+      if (!S.msgs.has('g:' + g.id)) S.msgs.set('g:' + g.id, []);
+      S.loaded.add('g:' + g.id);
+      closeGroupModal();
+      await openChat('g:' + g.id);
+    } catch (x) { err(x); upd(); }
+  };
+  setTimeout(() => $('#gName').focus(), 50);
+}
+function openGroupInfo(id) {
+  closeChatMenu();
+  const g = S.groups.get(id);
+  if (!g) return;
+  openGroupId = id;
+  const me = S.me?.id;
+  const admin = g.admin === me;
+  const members = [...g.members].sort((a, b) => (b === me) - (a === me) || byPeerName(a, b));
+  const memberRow = (m) => { const p = S.peers.get(m); return `<div class="pick">${avatar(m, m === me ? S.me.name : peerName(m), m === me ? S.me.status : p ? peerSt(p) : 'offline', true)}<span class="nm">${esc(m === me ? 'Anda' : peerName(m))}</span>${m === g.admin ? '<span class="tag">Pembuat</span>' : ''}${admin && m !== me && !g.left ? `<button class="pb sec sm" data-kick="${esc(m)}" type="button">Keluarkan</button>` : ''}</div>`; };
+  const others = [...S.peers.keys()].filter((p) => !g.members.includes(p)).sort(byPeerName);
+  showGroupModal(`<div class="updtag">Info grup</div>
+    ${g.left ? `<h3>${esc(g.name)}</h3><div class="gnote">Anda sudah tidak ada di grup ini. Riwayat chatnya tetap tersimpan di perangkat ini.</div>`
+      : `<div class="field"><label for="gRename">Nama grup</label><div class="grow"><input id="gRename" maxlength="60" autocomplete="off" value="${esc(g.name)}"><button class="pb sec" id="gRenameBtn" type="button">Simpan</button></div></div>`}
+    <div class="gsec">ANGGOTA · ${g.members.length}</div>
+    <div class="gpick">${members.map(memberRow).join('')}</div>
+    ${!g.left && others.length ? `<div class="gsec">TAMBAH ANGGOTA</div><div class="gpick" id="gAdd">${others.map(pickRow).join('')}</div>` : ''}
+    ${!admin && !g.left ? '<div class="gnote">Hanya pembuat grup yang bisa mengeluarkan orang.</div>' : ''}
+    <div class="updacts">${g.left ? '' : '<button class="pb danger" id="gLeave" type="button">Keluar dari grup</button>'}${!g.left && others.length ? '<button class="pb pri" id="gAddBtn" type="button" disabled>Tambahkan</button>' : ''}<button class="pb sec" id="gClose" type="button">Tutup</button></div>`);
+  const run = async (f) => {
+    try {
+      const ng = await f();
+      if (ng) S.groups.set(ng.id, ng);
+      renderContacts();
+      if (S.active === 'g:' + id) { renderHead(); applyComposer(); }
+      if (ng && !ng.left) openGroupInfo(id); else closeGroupModal();
+    } catch (x) { err(x); }
+  };
+  $('#gClose').onclick = closeGroupModal;
+  if ($('#gRenameBtn')) {
+    const rename = () => { const name = $('#gRename').value.trim(); if (name && name !== g.name) run(() => invoke('update_group', { id, name, members: null })); };
+    $('#gRenameBtn').onclick = rename;
+    $('#gRename').onkeydown = (e) => { if (e.key === 'Enter') rename(); };
+  }
+  if ($('#gAdd')) {
+    $('#gAdd').onchange = () => { $('#gAddBtn').disabled = !$('#gAdd').querySelector('input:checked'); };
+    $('#gAddBtn').onclick = () => {
+      const add = [...$('#gAdd').querySelectorAll('input:checked')].map((i) => i.value);
+      run(() => invoke('update_group', { id, name: null, members: [...g.members.filter((m) => m !== me), ...add] }));
+    };
+  }
+  $('#groupBody').querySelectorAll('[data-kick]').forEach((b) => (b.onclick = () => {
+    const who = b.dataset.kick;
+    if (!confirm(`Keluarkan ${peerName(who)} dari grup ${g.name}?`)) return;
+    run(() => invoke('update_group', { id, name: null, members: g.members.filter((m) => m !== me && m !== who) }));
+  }));
+  if ($('#gLeave')) $('#gLeave').onclick = () => { if (confirm(`Keluar dari grup ${g.name}? Anda tidak akan menerima pesannya lagi.`)) run(() => invoke('leave_group', { id })); };
+}
+$('#newGroupBtn').onclick = openNewGroup;
+
 const backBtn = () => (MOBILE ? `<button class="ib back" id="backBtn" aria-label="Kembali" title="Kembali">${ICON.back}</button>` : '');
 function bindBack() { const b = $('#backBtn'); if (b) b.onclick = mHome; }
 function fileCard(t) {
@@ -462,7 +597,7 @@ function itemsFor(key) {
 function itemHtml(it, animate) {
   if (it.t) return `<div class="mrow${it.t.direction === 'out' ? ' mine' : ''}${animate ? ' anim' : ''}" data-tid="${it.t.id}">${fileCard(it.t)}</div>`;
   const m = it.m;
-  const pub = S.active === PUBLIC && !m.mine;
+  const pub = isRoom(S.active) && !m.mine;
   const meta = msgMeta(m);
   const body = m.deleted ? `<span class="gone">${m.mine ? 'Anda menghapus pesan ini' : 'Pesan ini dihapus'}</span>` : esc(m.text);
   const act = m.deleted ? '' : `<button class="mact" data-mact="${m.id}" aria-label="Pilihan pesan" title="Pilihan pesan">${ICON.more}</button>`;
@@ -485,7 +620,7 @@ function quoteHtml(id) {
   return `<div class="quote" data-jump="${id}"${q ? ` style="--qc:${q.mine ? 'var(--acc)' : colorOf(q.peer)}"` : ''}>${who ? `<b>${esc(who)}</b>` : ''}<span>${esc(text)}</span></div>`;
 }
 // "Menunggu" = the other person is away; the message goes out once they are back online.
-const msgMeta = (m) => hhmm(m.ts) + (m.mine && !m.deleted ? (m.read ? ' · Dibaca' : m.delivered ? ' · Terkirim' : m.room === 'direct' && Date.now() - m.ts > 8000 ? ' · Menunggu' : ' · Mengirim…') : '');
+const msgMeta = (m) => hhmm(m.ts) + (m.mine && !m.deleted ? (m.read && m.room === 'direct' ? ' · Dibaca' : m.delivered ? ' · Terkirim' : m.room !== 'public' && Date.now() - m.ts > 8000 ? ' · Menunggu' : ' · Mengirim…') : '');
 function renderTimeline(jump) {
   if (S.view !== 'chat') return;
   const tl = $('#timeline');
@@ -501,7 +636,9 @@ function renderTimeline(jump) {
   const ty = typingNames(S.active);
   if (ty.length) h += `<div class="typing" role="status" aria-label="Sedang mengetik"><span></span><span></span><span></span></div>${S.active === PUBLIC ? `<div class="typing-who">${esc(ty.join(', '))} sedang mengetik</div>` : ''}`;
   if (!items.length && !ty.length) {
-    h = S.active === PUBLIC
+    const g = groupOf(S.active);
+    h = g ? `<div class="empty"><span class="av grp" style="width:64px;height:64px;border-radius:20px">${ICON.group}</span><h3>${esc(g.name)}</h3><div>${g.left ? 'Belum ada pesan di grup ini.' : 'Pesan grup dikirim langsung ke tiap anggota lewat LAN dan terenkripsi. Anggota yang offline menerimanya saat online lagi.'}</div></div>`
+      : S.active === PUBLIC
       ? `<div class="empty"><span class="av public" style="width:64px;height:64px;border-radius:20px">${ICON.mega}</span><h3>Ruang Umum</h3><div>Pesan di sini diterima semua orang yang sedang online di jaringan ini.</div></div>`
       : `<div class="empty">${avatar(S.active, peerName(S.active))}<h3>${esc(peerName(S.active))}</h3><div>Mulai percakapan. Pesan dan file dikirim langsung lewat LAN dan terenkripsi.</div></div>`;
   }
@@ -537,7 +674,7 @@ function openMsgMenu(id, anchor, x, y) {
   const m = findMsg(id);
   if (!m) return;
   const items = [['reply', ICON.reply, 'Balas'], ['copy', ICON.copy, 'Salin teks'], ['me', ICON.trash, 'Hapus untuk saya']];
-  if (m.mine) items.push(['all', ICON.trash, m.room === 'public' ? 'Hapus untuk semua yang online' : 'Hapus untuk semua']);
+  if (m.mine) items.push(['all', ICON.trash, m.room !== 'direct' ? 'Hapus untuk semua yang online' : 'Hapus untuk semua']);
   const el = document.createElement('div');
   el.id = 'msgMenu';
   el.className = 'menu cmenu';
@@ -563,7 +700,7 @@ function openMsgMenu(id, anchor, x, y) {
         renderTimeline(); renderContacts();
       }
       if (it.dataset.a === 'all') {
-        const note = m.room === 'public' ? 'Pesan hilang di perangkat semua orang yang sedang online.' : 'Pesan hilang juga di perangkat penerima. Kalau dia sedang offline, pesan hilang saat dia online lagi.';
+        const note = m.room !== 'direct' ? 'Pesan hilang di perangkat semua orang yang sedang online.' : 'Pesan hilang juga di perangkat penerima. Kalau dia sedang offline, pesan hilang saat dia online lagi.';
         if (!confirm('Hapus pesan ini untuk semua? ' + note)) return;
         await invoke('delete_message', { id: m.id, all: true });
         markDeleted(m.id);
@@ -617,13 +754,15 @@ async function transferAction(e) {
 async function send() {
   const box = $('#msg');
   const text = box.value;
-  if (!text.trim()) return;
+  if (!text.trim() || box.disabled) return;
   box.value = '';
   autosize();
   stopTyping();
   const replyTo = S.replyTo && S.replyTo.key === S.active ? S.replyTo.id : null;
   try {
-    const m = S.active === PUBLIC ? await invoke('send_public', { text, replyTo }) : await invoke('send_direct', { peer: S.active, text, replyTo });
+    const m = S.active === PUBLIC ? await invoke('send_public', { text, replyTo })
+      : isGroup(S.active) ? await invoke('send_group', { id: gid(S.active), text, replyTo })
+      : await invoke('send_direct', { peer: S.active, text, replyTo });
     setReply(null);
     addMessage(m);
   } catch (e) {
@@ -650,11 +789,11 @@ function autosize() {
 let typingSent = false, typingTimer = null;
 function stopTyping() {
   clearTimeout(typingTimer);
-  if (typingSent) { typingSent = false; invoke('send_typing', { peer: S.active === PUBLIC ? null : S.active, typing: false }).catch(() => {}); }
+  if (typingSent) { typingSent = false; if (isGroup(S.active)) return; invoke('send_typing', { peer: S.active === PUBLIC ? null : S.active, typing: false }).catch(() => {}); }
 }
 $('#msg').addEventListener('input', () => {
   autosize();
-  if (!typingSent && $('#msg').value.trim()) {
+  if (!typingSent && $('#msg').value.trim() && !isGroup(S.active)) {
     typingSent = true;
     invoke('send_typing', { peer: S.active === PUBLIC ? null : S.active, typing: true }).catch(() => {});
   }
@@ -668,7 +807,7 @@ $('#msg').addEventListener('keydown', (e) => {
 $('#sendBtn').onclick = send;
 
 async function offer(paths) {
-  if (S.active === PUBLIC || !paths?.length) return;
+  if (isRoom(S.active) || !paths?.length) return;
   try {
     const list = await invoke('offer_files', { peer: S.active, paths });
     list.forEach((t) => S.transfers.set(t.id, t));
@@ -722,13 +861,13 @@ $('#attachBtn').onclick = pickFiles;
 // Native drag & drop gives real file paths.
 if (!MOBILE) T.webview.getCurrentWebview().onDragDropEvent((ev) => {
   const t = ev.payload.type;
-  const can = S.view === 'chat' && S.active !== PUBLIC;
+  const can = S.view === 'chat' && !isRoom(S.active);
   if (t === 'enter' || t === 'over') {
     if (can) { $('#drop').hidden = false; $('#dropSub').textContent = `ke ${peerName(S.active)} lewat LAN, terenkripsi`; }
   } else if (t === 'drop') {
     $('#drop').hidden = true;
     if (can) offer(ev.payload.paths);
-    else if (S.active === PUBLIC) toast('Pilih satu orang', 'File dikirim ke satu orang, bukan ke Ruang Umum', 'warn');
+    else if (isRoom(S.active)) toast('Pilih satu orang', `File dikirim ke satu orang, bukan ke ${isGroup(S.active) ? 'grup' : 'Ruang Umum'}`, 'warn');
   } else {
     $('#drop').hidden = true;
   }
@@ -1099,7 +1238,7 @@ async function androidResume() {
   if (!ANDROID || document.hidden) return;
   try {
     const r = await invoke('mobile', { cmd: 'takeOpenChat' });
-    if (r && r.key && (r.key === PUBLIC || S.peers.has(r.key))) await openChat(r.key);
+    if (r && r.key && (r.key === PUBLIC || S.peers.has(r.key) || !!groupOf(r.key))) await openChat(r.key);
     else if (chatVisible(S.active)) invoke('mobile', { cmd: 'clearNotif', args: { key: S.active } }).catch(() => {});
   } catch (_) { /* older shell */ }
 }
@@ -1120,7 +1259,7 @@ function onEvent(ev) {
       calls.peerChanged(ev);
       if (prev && prev.online !== ev.online && !ev.online) S.typing.forEach((m) => m.delete(ev.id));
       renderContacts();
-      if (S.active === ev.id || S.active === PUBLIC) renderHead();
+      if (S.active === ev.id || S.active === PUBLIC || (groupOf(S.active)?.members || []).includes(ev.id)) renderHead();
       break;
     }
     case 'message': {
@@ -1130,7 +1269,20 @@ function onEvent(ev) {
       if (!visible) S.unread.set(key, (S.unread.get(key) || 0) + 1);
       addMessage(ev);
       if (visible) markRead();
-      if (!visible) alertNew(key, key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : peerName(ev.peer), ev.text);
+      if (!visible) alertNew(key, key === PUBLIC ? `${peerName(ev.peer)} · Ruang Umum` : isGroup(key) ? `${peerName(ev.peer)} · ${chatName(key)}` : peerName(ev.peer), ev.text);
+      break;
+    }
+    case 'group': {
+      const k = 'g:' + ev.id;
+      const before = S.groups.get(ev.id);
+      S.groups.set(ev.id, ev);
+      if (!S.loaded.has(k)) loadHistory(k).then((h) => { mergeHistory(k, h); renderContacts(); if (S.active === k) renderTimeline(); }).catch(() => {});
+      const me = S.me?.id;
+      if (!before && !ev.left && ev.admin !== me) toast(ev.name, `${peerName(ev.admin)} menambahkan Anda ke grup`, 'info');
+      if (before && !before.left && ev.left && !ev.members.includes(me)) toast(ev.name, 'Anda sudah tidak ada di grup ini', 'warn');
+      renderContacts();
+      if (S.active === k) { renderHead(); applyComposer(); }
+      if (openGroupId === ev.id && !$('#groupModal').hidden) openGroupInfo(ev.id);
       break;
     }
     case 'read': {
@@ -1223,6 +1375,10 @@ document.addEventListener('mousedown', (e) => {
     try { (await invoke('contact_prefs')).forEach((p) => S.prefs.set(p.key, p)); } catch (_) { /* first run */ }
     renderMe();
     await T.event.listen('core', (e) => onEvent(e.payload));
+    try {
+      (await invoke('list_groups')).forEach((g) => S.groups.set(g.id, g));
+      await Promise.all([...S.groups.keys()].map((id) => loadHistory('g:' + id).then((h) => mergeHistory('g:' + id, h)).catch(() => {})));
+    } catch (_) { /* older core */ }
     await refreshPeers();
     (await invoke('list_transfers')).forEach((t) => S.transfers.set(t.id, t));
     await openChat(PUBLIC, !MOBILE);
