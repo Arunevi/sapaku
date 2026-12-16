@@ -277,3 +277,23 @@ body.mobile.m-open .pane{display:flex;position:fixed;inset:0;z-index:15;animatio
 .menu.cmenu button.dg{color:#DC2626}
 .ci.found .pv mark{background:var(--soft);color:inherit;border-radius:3px;padding:0 1px}
 .mobile .bub{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+/* ---------- groups ---------- */
+.av.grp{background:linear-gradient(135deg,#14B8A6,#0F766E)}
+.av.grp svg{width:58%;height:58%;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.list-head #newGroupBtn{margin-left:8px}
+.chat-head .gmeta{flex:1;min-width:0;border:0;background:transparent;text-align:left;padding:0;cursor:pointer;color:inherit;font:inherit}
+.chat-head .gmeta:hover h2{text-decoration:underline;text-underline-offset:3px}
+.chat-head .gmeta .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.updbox.tall{max-height:calc(100% - 40px);overflow:auto}
+#groupBody .gsec{font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--tx3);margin-top:10px}
+#groupBody .gpick{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow:auto}
+#groupBody .pick{display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:10px;cursor:pointer}
+#groupBody label.pick:hover{background:var(--panel2)}
+#groupBody .pick .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
+#groupBody .pick input{width:18px;height:18px;accent-color:var(--acc)}
+#groupBody .pick .tag{font-size:11px;font-weight:700;color:var(--acc);background:var(--soft);padding:2px 7px;border-radius:99px}
+#groupBody .pb.sm{height:30px;padding:0 10px;font-size:12.5px}
+#groupBody .grow{display:flex;gap:8px}
+#groupBody .grow input{flex:1}
+#groupBody .gnote{font-size:12.5px;color:var(--tx2);line-height:1.45}
+#msg:disabled{opacity:.6;cursor:not-allowed}

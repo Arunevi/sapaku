@@ -32,6 +32,7 @@
     <div class="list-head" data-drag>
       <h1>Pesan</h1>
       <span class="lan" id="lanCount"><span class="sdot online"></span>0 di LAN</span>
+      <button class="ib" id="newGroupBtn" aria-label="Grup baru" title="Grup baru"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19a6 6 0 0 1 12 0M18 8v6M15 11h6"/></svg></button>
     </div>
     <div class="search"><label for="q" class="sr">Cari</label>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -105,6 +106,11 @@
       <div class="field"><label for="nickName">Nama panggilan</label><input id="nickName" maxlength="48" autocomplete="off"></div>
       <div class="updacts"><button class="pb danger" id="nickClear" type="button">Pakai nama aslinya</button><button class="pb sec" id="nickCancel" type="button">Batal</button><button class="pb pri" id="nickSave" type="button">Simpan</button></div>
     </div>
+  </div>
+</div>
+<div class="updmodal" id="groupModal" hidden>
+  <div class="updbox tall" role="dialog" aria-modal="true" aria-label="Grup">
+    <div class="updbody" id="groupBody"></div>
   </div>
 </div>
 <div class="updmodal" id="bgModal" hidden>

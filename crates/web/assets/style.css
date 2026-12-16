@@ -198,3 +198,20 @@ input::placeholder,textarea::placeholder{color:var(--tx3)}
 .sheet-item.danger{color:#DC2626}
 .ci.found mark{background:var(--soft);color:inherit;border-radius:3px}
 .sec{font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--tx3);padding:14px 20px 6px}
+
+/* Grup */
+.av.grp{background:linear-gradient(135deg,#10B981,#047857)}
+.av.grp svg,.av.public svg{width:55%;height:55%}
+.chathead .who.tap{cursor:pointer}
+.sheet.tall{max-height:86%;overflow-y:auto;overscroll-behavior:contain}
+.pick{display:flex;gap:12px;align-items:center;width:100%;padding:9px 6px;border-radius:14px;font-size:15.5px;font-weight:700;text-align:left}
+.pick:active{background:var(--panel2)}
+.pick .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc);flex:none}
+.pick .tag{font-size:11.5px;font-weight:800;color:var(--tx3)}
+.pick .lnk{font-size:13.5px;font-weight:800;color:var(--bad);padding:6px 4px}
+.gsec{font-size:11.5px;font-weight:800;letter-spacing:.08em;color:var(--tx3);padding:16px 6px 6px}
+.gform{display:flex;flex-direction:column;gap:10px;padding:0 6px}
+.gform .btn{margin-top:6px}
+.gnote{font-size:13px;color:var(--tx3);padding:4px 6px 8px}
+textarea#msg:disabled{opacity:.6}

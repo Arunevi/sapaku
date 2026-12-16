@@ -278,3 +278,87 @@ async fn reply_read_and_delete() {
     assert!(b.message(p.id).unwrap().is_none());
     assert!(a.message(p.id).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn group_chat_three_people() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let (c, mut crx) = node(tmp.path(), "citra").await;
+    let (aid, bid, cid) = (a.profile().id, b.profile().id, c.profile().id);
+    for x in [&b, &c] {
+        a.connect_addr(SocketAddr::from(([127, 0, 0, 1], x.tcp_port()))).await.unwrap();
+    }
+    b.connect_addr(SocketAddr::from(([127, 0, 0, 1], c.tcp_port()))).await.unwrap();
+    wait_for(&mut crx, |e| matches!(e, Event::Peer(p) if p.id == bid && p.online).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(600)).await; // Caps exchanged
+
+    // Andi makes a group with Budi and Citra; both hear about it.
+    let g = a.create_group("  Tim Gudang ".into(), vec![bid, cid, bid]).await.unwrap();
+    assert_eq!((g.name.as_str(), g.members.len(), g.admin), ("Tim Gudang", 3, aid));
+    for rx in [&mut brx, &mut crx] {
+        let got = wait_for(rx, |e| match e { Event::Group(x) if x.id == g.id => Some(x.clone()), _ => None }).await;
+        assert_eq!(got.members, g.members);
+        assert!(!got.left);
+    }
+
+    // A message reaches everyone in the group, with its quote, and nowhere else.
+    let m = b.send_group(g.id, "stok habis".into(), None).await.unwrap();
+    for rx in [&mut arx, &mut crx] {
+        let got = wait_for(rx, |e| match e { Event::Message(x) if x.room == Room::Group => Some(x.clone()), _ => None }).await;
+        assert_eq!((got.text.as_str(), got.peer, got.group), ("stok habis", bid, Some(g.id)));
+    }
+    wait_for(&mut brx, |e| matches!(e, Event::Delivered { msg_id } if *msg_id == m.id).then_some(())).await;
+    let r = c.send_group(g.id, "kupesan besok".into(), Some(m.id)).await.unwrap();
+    let got = wait_for(&mut arx, |e| match e { Event::Message(x) if x.id == r.id => Some(x.clone()), _ => None }).await;
+    assert_eq!(got.reply_to, Some(m.id));
+    assert!(a.history(None, 10).unwrap().is_empty());
+    assert_eq!(a.group_history(g.id, 10).unwrap().len(), 2);
+
+    // Delete for everyone works in groups too.
+    b.delete_message(m.id, true).await.unwrap();
+    wait_for(&mut crx, |e| matches!(e, Event::Deleted { msg_id } if *msg_id == m.id).then_some(())).await;
+
+    // Budi can rename but not remove Citra; Andi (who made it) can.
+    let g2 = b.update_group(g.id, Some("Tim Gudang Pusat".into()), None).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Group(x) if x.name == "Tim Gudang Pusat").then_some(())).await;
+    assert!(b.update_group(g.id, None, Some(vec![aid])).await.is_err());
+    a.update_group(g.id, None, Some(g2.members.iter().copied().filter(|x| *x != cid).collect())).await.unwrap();
+    let out = wait_for(&mut crx, |e| match e { Event::Group(x) if x.id == g.id && x.members.len() == 2 => Some(x.clone()), _ => None }).await;
+    assert!(out.left);
+    assert!(c.send_group(g.id, "masih di sini?".into(), None).await.is_err());
+
+    // Budi leaves; Andi sees the group shrink and Budi's own copy is marked as left.
+    let left = b.leave_group(g.id).await.unwrap();
+    assert!(left.left);
+    wait_for(&mut arx, |e| matches!(e, Event::Group(x) if x.id == g.id && x.members == vec![aid]).then_some(())).await;
+    assert!(b.send_group(g.id, "x".into(), None).await.is_err());
+}
+
+#[tokio::test]
+async fn group_message_waits_for_offline_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let bid = b.profile().id;
+    a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let g = a.create_group("Arisan".into(), vec![bid]).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Group(x) if x.id == g.id).then_some(())).await;
+
+    // Budi closes the app; Andi writes meanwhile.
+    b.stop().await;
+    drop(brx);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let m = a.send_group(g.id, "kumpul sabtu".into(), None).await.unwrap();
+
+    // Budi opens the app again: the message arrives once they reconnect.
+    let mut o = NodeOptions::new(tmp.path().join("budi").join("data"), tmp.path().join("budi").join("dl"), "budi");
+    o.tcp_port = 0;
+    o.discovery = false;
+    let (b2, mut b2rx) = Node::start(o).await.unwrap();
+    assert_eq!(b2.profile().id, bid);
+    a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b2.tcp_port()))).await.unwrap();
+    let got = wait_for(&mut b2rx, |e| match e { Event::Message(x) if x.id == m.id => Some(x.clone()), _ => None }).await;
+    assert_eq!(got.group, Some(g.id));
+}

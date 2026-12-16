@@ -30,6 +30,9 @@ pub enum Room {
     Direct,
     /// The shared room everyone online receives.
     Public,
+    /// A group chat (see [`Wire::GroupChat`]). Added last; never sent inside `Chat`, `Reply`
+    /// or `Typing`, so older versions never meet it.
+    Group,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -76,10 +79,16 @@ pub enum Wire {
     Read { msg_ids: Vec<Uuid> },
     /// The sender removed one of their messages for everyone.
     Delete { msg_id: Uuid },
+    /// The whole group as the sender knows it now (made, renamed, members added or removed,
+    /// someone left). Only sent to peers with `Caps >= 2`.
+    GroupInfo { group_id: Uuid, name: String, admin: Uuid, members: Vec<Uuid>, rev: i64 },
+    /// A message in a group, sent by its writer to each member directly.
+    GroupChat { group_id: Uuid, msg_id: Uuid, ts: i64, text: String, reply_to: Option<Uuid> },
 }
 
 /// Features this version adds on top of `PROTO_VERSION` (see [`Wire::Caps`]).
-pub const CAPS_LEVEL: u16 = 1;
+/// 1: replies, read receipts, delete. 2: groups.
+pub const CAPS_LEVEL: u16 = 2;
 
 pub fn encode<T: Serialize>(v: &T) -> anyhow::Result<Vec<u8>> {
     Ok(postcard::to_stdvec(v)?)

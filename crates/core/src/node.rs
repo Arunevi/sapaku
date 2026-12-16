@@ -2,7 +2,7 @@
 
 use crate::proto::*;
 use crate::secure::{self, SecureReader, SecureWriter};
-use crate::store::{ChatMessage, ContactPref, Store};
+use crate::store::{ChatMessage, ContactPref, Group, Store};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 const RECONNECT_EVERY: Duration = Duration::from_secs(20);
 /// A profile photo has to fit in one encrypted frame (64 KiB) with room to spare.
 pub const MAX_PHOTO_BYTES: usize = 48 * 1024;
+/// Most people in one group, and the longest group name.
+pub const MAX_GROUP_MEMBERS: usize = 256;
+const MAX_GROUP_NAME: usize = 60;
 /// Largest call signaling message (an SDP offer with candidates is a few KB).
 pub const MAX_SIGNAL_BYTES: usize = 32 * 1024;
 
@@ -149,6 +152,8 @@ pub enum Event {
     /// A message was removed for everyone by its sender.
     #[serde(rename_all = "camelCase")]
     Deleted { msg_id: Uuid },
+    /// A group was made or changed (name, members), or I left it.
+    Group(Group),
 }
 
 struct Peer {
@@ -858,6 +863,28 @@ impl Node {
                         return;
                     }
                 }
+                // Groups they are in (so they know the group before its messages), then the
+                // group messages they missed. Older versions just ignore both.
+                let groups: Vec<Group> = lock(&n.inner.store)
+                    .groups()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|g| !g.left && g.members.contains(&id))
+                    .collect();
+                for g in groups {
+                    let Ok(b) = encode(&group_wire(&g)) else { continue };
+                    if w.send(&b).await.is_err() {
+                        return;
+                    }
+                }
+                let group_waiting = lock(&n.inner.store).group_outbox_for(id).unwrap_or_default();
+                for m in group_waiting {
+                    let Some(wire) = group_chat_wire(&m) else { continue };
+                    let Ok(b) = encode(&wire) else { continue };
+                    if w.send(&b).await.is_err() {
+                        return;
+                    }
+                }
                 let removed = lock(&n.inner.store).pending_deletes(id).unwrap_or_default();
                 for msg_id in removed {
                     let Ok(b) = encode(&Wire::Delete { msg_id }) else { continue };
@@ -948,8 +975,35 @@ impl Node {
                 }
             }
             Wire::Ack { msg_id } => {
-                lock(&self.inner.store).mark_delivered(msg_id)?;
+                let store = lock(&self.inner.store);
+                store.group_outbox_done(msg_id, from)?;
+                store.mark_delivered(msg_id)?;
+                drop(store);
                 self.emit(Event::Delivered { msg_id });
+            }
+            Wire::GroupInfo { group_id, name, admin, members, rev } => {
+                self.receive_group(from, Group { id: group_id, name, admin, members, rev, left: false })?;
+            }
+            Wire::GroupChat { group_id, msg_id, ts, text, reply_to } => {
+                let ok = lock(&self.inner.store).group(group_id)?.is_some_and(|g| !g.left && g.members.contains(&from));
+                // Not (or no longer) a group I share with them: no Ack, so it is not counted as delivered.
+                if ok {
+                    let m = ChatMessage {
+                        id: msg_id,
+                        peer: from,
+                        room: Room::Group,
+                        text: text.chars().take(20_000).collect(),
+                        ts,
+                        delivered: true,
+                        reply_to,
+                        group: Some(group_id),
+                        ..Default::default()
+                    };
+                    if lock(&self.inner.store).insert(&m)? {
+                        self.emit(Event::Message(m));
+                    }
+                    writer.send(&encode(&Wire::Ack { msg_id })?).await?;
+                }
             }
             Wire::Typing { typing, room } => self.emit(Event::Typing { peer: from, room, typing }),
             Wire::Status { name, status } => self.update_peer(from, |p| {
@@ -1090,9 +1144,188 @@ impl Node {
                 let targets: Vec<Uuid> = lock(&self.inner.peers).iter().filter(|(_, p)| p.online).map(|(id, _)| *id).collect();
                 futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
             }
+            Room::Group => {
+                // Members who never got it simply won't (the outbox skips removed messages).
+                lock(&self.inner.store).mark_deleted(msg_id, false)?;
+                let members = m.group.and_then(|g| lock(&self.inner.store).group(g).ok().flatten()).map(|g| g.members).unwrap_or_default();
+                let targets = self.online_among(&members);
+                futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
+            }
         }
         self.emit(Event::Deleted { msg_id });
         Ok(())
+    }
+
+    // ---------- groups ----------
+
+    fn my_id(&self) -> Uuid {
+        self.inner.me.read().unwrap().0
+    }
+
+    /// Of `ids`, the people (not me) with a live connection or a recent beacon.
+    fn online_among(&self, ids: &[Uuid]) -> Vec<Uuid> {
+        let me = self.my_id();
+        let peers = lock(&self.inner.peers);
+        ids.iter().filter(|id| **id != me && peers.get(id).is_some_and(|p| p.online)).copied().collect()
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        lock(&self.inner.store).groups()
+    }
+
+    pub fn group(&self, id: Uuid) -> Result<Option<Group>> {
+        lock(&self.inner.store).group(id)
+    }
+
+    /// Makes a group with me and `members`. Everyone online hears about it now; the others
+    /// when they next connect.
+    pub async fn create_group(&self, name: String, members: Vec<Uuid>) -> Result<Group> {
+        let me = self.my_id();
+        let name = clean_group_name(&name)?;
+        let mut all = vec![me];
+        for m in members {
+            if !all.contains(&m) {
+                all.push(m);
+            }
+        }
+        if all.len() < 2 {
+            bail!("pilih minimal satu orang");
+        }
+        if all.len() > MAX_GROUP_MEMBERS {
+            bail!("grup paling banyak {MAX_GROUP_MEMBERS} orang");
+        }
+        let g = Group { id: Uuid::new_v4(), name, admin: me, members: all, rev: now_ms(), left: false };
+        lock(&self.inner.store).save_group(&g)?;
+        self.emit(Event::Group(g.clone()));
+        self.announce_group(&g, &[]).await;
+        Ok(g)
+    }
+
+    /// Renames a group and/or sets its members. Anyone in the group can rename it and add
+    /// people; only the one who made it can remove others.
+    pub async fn update_group(&self, id: Uuid, name: Option<String>, members: Option<Vec<Uuid>>) -> Result<Group> {
+        let me = self.my_id();
+        let old = lock(&self.inner.store).group(id)?.context("grup tidak ditemukan")?;
+        if old.left || !old.members.contains(&me) {
+            bail!("kamu sudah tidak ada di grup ini");
+        }
+        let mut g = old.clone();
+        if let Some(n) = name {
+            g.name = clean_group_name(&n)?;
+        }
+        if let Some(list) = members {
+            let mut all = vec![];
+            for m in std::iter::once(me).chain(list) {
+                if !all.contains(&m) {
+                    all.push(m);
+                }
+            }
+            if all.len() > MAX_GROUP_MEMBERS {
+                bail!("grup paling banyak {MAX_GROUP_MEMBERS} orang");
+            }
+            if me != old.admin && old.members.iter().any(|m| !all.contains(m)) {
+                bail!("hanya pembuat grup yang bisa mengeluarkan orang");
+            }
+            g.members = all;
+        }
+        if g == old {
+            return Ok(g);
+        }
+        g.rev = now_ms().max(old.rev + 1);
+        lock(&self.inner.store).save_group(&g)?;
+        self.emit(Event::Group(g.clone()));
+        // People who were removed also hear it, so their copy shows they are out.
+        let removed: Vec<Uuid> = old.members.iter().filter(|m| !g.members.contains(m)).copied().collect();
+        self.announce_group(&g, &removed).await;
+        Ok(g)
+    }
+
+    /// Leaves a group. Its history stays on this device.
+    pub async fn leave_group(&self, id: Uuid) -> Result<Group> {
+        let me = self.my_id();
+        let old = lock(&self.inner.store).group(id)?.context("grup tidak ditemukan")?;
+        if old.left {
+            return Ok(old);
+        }
+        let mut g = old.clone();
+        g.members.retain(|m| *m != me);
+        g.rev = now_ms().max(old.rev + 1);
+        // The others get the new member list; I keep it too, marked as left.
+        self.announce_group(&g, &[]).await;
+        g.left = true;
+        lock(&self.inner.store).save_group(&g)?;
+        self.emit(Event::Group(g.clone()));
+        Ok(g)
+    }
+
+    async fn announce_group(&self, g: &Group, also: &[Uuid]) {
+        let wire = group_wire(g);
+        let mut targets = self.online_among(&g.members);
+        targets.extend(self.online_among(also));
+        futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
+    }
+
+    /// A group snapshot from `from`. Only members can change a group, a newer `rev` wins,
+    /// and only the admin may remove someone other than themselves.
+    fn receive_group(&self, from: Uuid, mut g: Group) -> Result<()> {
+        let me = self.my_id();
+        g.name = g.name.trim().chars().take(MAX_GROUP_NAME).collect();
+        if g.name.is_empty() || g.members.len() > MAX_GROUP_MEMBERS {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashSet::new();
+        g.members.retain(|m| seen.insert(*m));
+        let old = lock(&self.inner.store).group(g.id)?;
+        match &old {
+            None => {
+                // A new group: it has to include me and come from one of its members.
+                if !g.members.contains(&me) || !(g.members.contains(&from) || g.admin == from) {
+                    return Ok(());
+                }
+            }
+            Some(o) => {
+                if g.rev <= o.rev || !o.members.contains(&from) || g.admin != o.admin {
+                    return Ok(());
+                }
+                let removed_others = o.members.iter().any(|m| *m != from && !g.members.contains(m));
+                if removed_others && from != o.admin {
+                    return Ok(());
+                }
+            }
+        }
+        g.left = !g.members.contains(&me);
+        if g.left && old.as_ref().is_none_or(|o| o.left) {
+            return Ok(());
+        }
+        lock(&self.inner.store).save_group(&g)?;
+        self.emit(Event::Group(g));
+        Ok(())
+    }
+
+    /// Writes in a group. Members who are online get it now, the rest when they next connect.
+    pub async fn send_group(&self, id: Uuid, text: String, reply_to: Option<Uuid>) -> Result<ChatMessage> {
+        let me = self.my_id();
+        let g = lock(&self.inner.store).group(id)?.context("grup tidak ditemukan")?;
+        if g.left || !g.members.contains(&me) {
+            bail!("kamu sudah tidak ada di grup ini");
+        }
+        let text = clean_text(text)?;
+        let m = ChatMessage { id: Uuid::new_v4(), peer: me, room: Room::Group, mine: true, text, ts: now_ms(), reply_to, group: Some(id), ..Default::default() };
+        let others: Vec<Uuid> = g.members.iter().filter(|x| **x != me).copied().collect();
+        {
+            let store = lock(&self.inner.store);
+            store.insert(&m)?;
+            store.group_outbox_add(m.id, &others)?;
+        }
+        if let Some(wire) = group_chat_wire(&m) {
+            let targets = self.online_among(&others);
+            futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
+        }
+        Ok(m)
+    }
+
+    pub fn group_history(&self, id: Uuid, limit: usize) -> Result<Vec<ChatMessage>> {
+        lock(&self.inner.store).group_history(id, limit)
     }
 
     /// Messages on this device whose text contains `q`, newest first.
@@ -1399,6 +1632,22 @@ fn clean_text(text: String) -> Result<String> {
         bail!("pesan kosong");
     }
     Ok(text)
+}
+
+fn clean_group_name(name: &str) -> Result<String> {
+    let n: String = name.trim().chars().take(MAX_GROUP_NAME).collect();
+    if n.is_empty() {
+        bail!("nama grup kosong");
+    }
+    Ok(n)
+}
+
+fn group_wire(g: &Group) -> Wire {
+    Wire::GroupInfo { group_id: g.id, name: g.name.clone(), admin: g.admin, members: g.members.clone(), rev: g.rev }
+}
+
+fn group_chat_wire(m: &ChatMessage) -> Option<Wire> {
+    Some(Wire::GroupChat { group_id: m.group?, msg_id: m.id, ts: m.ts, text: m.text.clone(), reply_to: m.reply_to })
 }
 
 /// A reply keeps its quote only for peers that understand it; others get the plain text.
