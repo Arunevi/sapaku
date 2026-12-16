@@ -20,12 +20,12 @@ lewat halaman web, tanpa rilis versi baru.
    Base Directory `/update-server/admin`, Port `8080`.
 2. Environment: `ADMIN_PASSWORD` (sandi panjang dan acak).
 3. Storage: volume persisten dipasang ke `/data` (tanpa ini data hilang saat redeploy).
-4. Domain: alamat sslip.io internal, mis. `https://sapaku-admin.<IP-server>.sslip.io` (tanpa DNS). Admin dibuka lewat `https://sapaku.temuhati.site/admin`: nginx server update meneruskan `/admin`.
+4. Jangan beri domain publik. Isi **Custom Network Aliases** = `sapaku-admin` (Advanced) supaya nginx server update (jaringan Docker `coolify` yang sama) bisa meneruskan `/admin`, `/discover.json`, `/discover/logo/*` ke `http://sapaku-admin:8080`. Admin dibuka di `https://sapaku.temuhati.site/admin`.
 5. Setelah jalan, ganti isi Dockerfile server update (`update-server/Dockerfile.coolify`) lalu redeploy:
    nginx di sana meneruskan `/discover.json` dan `/discover/logo/*` ke layanan ini.
    Kalau layanan admin mati, `discover.json` statis dari `update-server/site/` dipakai sebagai cadangan.
 
-Kalau memakai alamat admin lain, ubah `sapaku-admin.31.56.43.3.sslip.io` di `Dockerfile.coolify` dan `nginx.conf`.
+Kalau memakai alias lain, ubah `http://sapaku-admin:8080` di `Dockerfile.coolify` dan `nginx.conf`.
 
 ## Keamanan
 - Sandi dibandingkan konstan-waktu; 8 sandi salah dalam 10 menit mengunci login selama sisa jendela waktu itu.
