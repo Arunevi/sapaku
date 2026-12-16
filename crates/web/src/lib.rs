@@ -914,6 +914,9 @@ async fn api_ws(State(h): State<WebHost>, headers: HeaderMap, ws: WebSocketUpgra
 struct Req {
     #[serde(default)]
     re: Option<u64>,
+    /// Minutes to add to UTC for the reader's local time (readable chat export).
+    #[serde(default)]
+    tz: Option<i32>,
     #[serde(default, rename = "replyTo")]
     reply_to: Option<Uuid>,
     #[serde(default)]
@@ -1026,6 +1029,13 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
                 serde_json::Value::Null
             }
             "search" => serde_json::to_value(n.search(&req.text.unwrap_or_default())?)?,
+            // Backup: `text` = scope ("all", "public", "direct:<id>", "group:<id>"), `all` = readable text.
+            "exportChats" => {
+                let (name, bytes) = n.export_file(&req.text.unwrap_or_else(|| "all".into()), req.all.unwrap_or(false), req.tz.unwrap_or(0))?;
+                serde_json::json!({ "name": name, "data": String::from_utf8(bytes)? })
+            }
+            // `text` = the file's content; `all` = confirmed that it belongs to another account.
+            "importChats" => serde_json::to_value(n.import_backup(req.text.unwrap_or_default().as_bytes(), req.all.unwrap_or(false))?)?,
             "message" => serde_json::to_value(n.message(req.id.context("id")?)?)?,
             "typing" => {
                 n.send_typing(req.peer, req.typing.unwrap_or(false)).await;
