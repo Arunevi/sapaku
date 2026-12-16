@@ -15,5 +15,7 @@ jobs:
         run: cargo test -p chat_core
       - name: Tes Sapaku Web (HP lewat browser)
         run: cargo test -p sapaku_web
+      - name: Tes layanan admin Aplikasi lain
+        run: cargo test --manifest-path update-server/admin/Cargo.toml
       - name: Cek sintaks UI
         run: node --check app/ui/app.js && node --check crates/web/assets/app.js
