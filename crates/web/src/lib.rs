@@ -303,21 +303,17 @@ impl WebHost {
         Some(format!("http://{}.local:{}", self.inner.local_label, self.port()?))
     }
 
-    /// One-time link that signs this phone in again, keeping its name, chats and files.
-    /// Shown as a QR next to the phone in the app; works for 15 minutes.
-    pub fn rejoin_url(&self, id: Uuid) -> Result<String> {
+    /// One-time code that signs this phone in again, keeping its name, chats and files.
+    /// The app shows it as a QR (`http://<address>/?r=CODE`) next to the phone; works for 15 minutes.
+    pub fn rejoin_code(&self, id: Uuid) -> Result<String> {
         if !lock(&self.inner.guests).contains_key(&id) {
             bail!("HP ini sudah tidak terdaftar");
         }
-        let port = self.port().context("Sapaku Web sedang mati")?;
-        let ip = ranked_ips().into_iter().next().context("komputer ini belum tersambung ke jaringan")?;
         let code = new_code();
-        {
-            let mut m = lock(&self.inner.rejoin);
-            m.retain(|_, (g, t)| t.elapsed() < REJOIN_FOR && *g != id);
-            m.insert(code.clone(), (id, Instant::now()));
-        }
-        Ok(format!("http://{ip}:{port}/?r={code}"))
+        let mut m = lock(&self.inner.rejoin);
+        m.retain(|_, (g, t)| t.elapsed() < REJOIN_FOR && *g != id);
+        m.insert(code.clone(), (id, Instant::now()));
+        Ok(code)
     }
 
     fn rejoin(&self, code: &str) -> Result<(GuestRec, String)> {

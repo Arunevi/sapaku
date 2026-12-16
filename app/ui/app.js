@@ -676,15 +676,18 @@ async function renderPhone(poll) {
     return;
   }
   // Polling: redraw only when something changed, so nothing flickers.
-  const sig = JSON.stringify(st) + (S.phoneUrl || '');
+  if (S.rejoin && (Date.now() > S.rejoin.until || !st.guests.some((g) => g.id === S.rejoin.id) || !st.enabled)) S.rejoin = null;
+  const sig = JSON.stringify(st) + (S.phoneUrl || '') + JSON.stringify(S.rejoin);
   if (poll && sig === S.phoneSig) return;
   S.phoneSig = sig;
   if (!st.urls.includes(S.phoneUrl)) S.phoneUrl = st.urls[0] || '';
   const url = S.phoneUrl;
   let qr = st.qrSvg;
-  if (url && url !== st.urls[0]) { try { qr = await invoke('qr_svg', { text: url }); } catch { qr = null; } }
+  const rj = S.rejoin && url ? url.replace(/\/\?k=.*/, '') + '/?r=' + S.rejoin.code : '';
+  if (rj) { try { qr = await invoke('qr_svg', { text: rj }); } catch { qr = null; } }
+  else if (url && url !== st.urls[0]) { try { qr = await invoke('qr_svg', { text: url }); } catch { qr = null; } }
   const shown = url.replace(/\?k=.*/, '');
-  const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div><button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
+  const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div>${g.connected ? '' : `<button class="pb sec" data-rj="${g.id}" data-name="${esc(g.name)}">Masuk lagi</button>`}<button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
   const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
   $('#phoneView').innerHTML = `<div class="phone-wrap">
     <div class="phone-left">
@@ -695,19 +698,30 @@ async function renderPhone(poll) {
       <label class="toggle"><input type="checkbox" id="webOn"${st.enabled ? ' checked' : ''}><span class="tg"></span><span><b>Sapaku Web aktif</b><span class="cs" style="display:block">Matikan kalau tidak mau ada HP yang tersambung lewat komputer ini.</span></span></label>
       <div class="sec-label" style="padding-left:0">TERSAMBUNG LEWAT KOMPUTER INI</div>
       ${guests || '<div class="cs">Belum ada HP yang tersambung.</div>'}
+      ${st.enabled && st.localUrl ? `<div class="cs" style="margin-top:10px">HP yang sudah masuk otomatis pindah ke alamat tetap <span class="mono selectable">${esc(st.localUrl.replace(/\/$/, ''))}</span>, jadi tetap tersambung walau alamat IP komputer ini berubah. Kalau HP tetap tidak bisa membuka Sapaku, ketuk Masuk lagi.</div>` : ''}
     </div>
     <div class="phone-right">
       ${st.enabled && url ? `<div class="qr">${qr || ''}<span class="scan"></span></div>
-      <div class="cs">Kode berganti setelah dipakai satu HP</div>
-      <div class="url mono selectable">${esc(shown)}</div>
+      ${rj ? `<div class="cs"><b>Masuk lagi untuk ${esc(S.rejoin.name)}</b><br>Pindai dengan HP itu. Nama, chat, dan file-nya tetap. Berlaku 15 menit, sekali pakai.</div>
+      <div class="url mono selectable">Kode: ${esc(S.rejoin.code)}</div>
+      <button class="pb sec" id="rjDone">Kembali ke kode HP baru</button>` : `<div class="cs">Kode berganti setelah dipakai satu HP</div>
+      <div class="url mono selectable">${esc(shown)}</div>`}
       ${st.urls.length > 1 ? `<select id="webUrl" aria-label="Alamat jaringan">${st.urls.map((u) => `<option value="${esc(u)}"${u === url ? ' selected' : ''}>${esc(u.replace(/^http:\/\//, '').replace(/[:/?].*/, ''))}</option>`).join('')}</select>` : ''}
-      <button class="pb sec" id="webCode">Buat kode baru</button>` : `<div class="qr off">${st.enabled ? 'Komputer ini belum tersambung ke jaringan' : 'Sapaku Web sedang mati'}</div>`}
+      ${rj ? '' : '<button class="pb sec" id="webCode">Buat kode baru</button>'}` : `<div class="qr off">${st.enabled ? 'Komputer ini belum tersambung ke jaringan' : 'Sapaku Web sedang mati'}</div>`}
     </div>
   </div>`;
   const on = $('#webOn');
   on.onchange = async () => { try { await invoke('web_set_enabled', { enabled: on.checked }); renderPhone(); } catch (e) { err(e); } };
   if ($('#webCode')) $('#webCode').onclick = async () => { await invoke('web_new_code'); renderPhone(); toast('Kode baru', 'Kode QR lama tidak bisa dipakai lagi'); };
   if ($('#webUrl')) $('#webUrl').onchange = (e) => { S.phoneUrl = e.target.value; renderPhone(); };
+  if ($('#rjDone')) $('#rjDone').onclick = () => { S.rejoin = null; renderPhone(); };
+  $('#phoneView').querySelectorAll('[data-rj]').forEach((b) => (b.onclick = async () => {
+    try {
+      const code = await invoke('web_rejoin_code', { id: b.dataset.rj });
+      S.rejoin = { id: b.dataset.rj, name: b.dataset.name, code, until: Date.now() + 15 * 60 * 1000 };
+      renderPhone();
+    } catch (e) { err(e); }
+  }));
   $('#phoneView').querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
     if (!confirm(`Putuskan ${b.dataset.name}? HP itu harus memindai kode QR lagi untuk masuk, dan riwayat chat-nya di komputer ini dihapus.`)) return;
     try { await invoke('web_remove_guest', { id: b.dataset.rm }); renderPhone(); } catch (e) { err(e); }
