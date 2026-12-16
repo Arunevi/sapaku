@@ -975,6 +975,7 @@ function renderAll() {
 
 // ---------- join ----------
 const code = new URLSearchParams(location.search).get('k');
+const oneAccount = new URLSearchParams(location.search).get('a') === '1';
 const rejoinCode = new URLSearchParams(location.search).get('r');
 async function boot() {
   applyTheme();
@@ -1007,7 +1008,7 @@ $('#joinF').onsubmit = async (e) => {
   if (!name) return;
   $('#joinBtn').disabled = true; $('#joinErr').textContent = '';
   try {
-    const r = await fetch('/api/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, name }) });
+    const r = await fetch('/api/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, name, account: oneAccount }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || 'Gagal masuk');
     history.replaceState(null, '', '/');

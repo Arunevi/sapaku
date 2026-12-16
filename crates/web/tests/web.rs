@@ -382,3 +382,38 @@ async fn phone_rejoins_with_one_time_code() {
     assert_eq!(s, 303);
     assert!(!head.contains("set-cookie"));
 }
+
+#[tokio::test]
+async fn phone_joining_with_account_qr_shares_the_computers_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut o = NodeOptions::new(tmp.path().join("desk/data"), tmp.path().join("desk/dl"), "Desk");
+    o.tcp_port = 0;
+    o.discovery = false;
+    let (desk, _drx) = Node::start(o).await.unwrap();
+    let host = WebHost::start(WebOptions { data_dir: tmp.path().join("web"), port: 0, host_name: "Desk".into(), discovery: false }).await.unwrap();
+    let n = desk.clone();
+    host.set_account_source(move || n.account_secret());
+    let port = host.port().unwrap();
+
+    let account_of = |cookie: String| async move {
+        let mut req = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let init = ws_wait(&mut ws, |v| v["ev"] == "init").await;
+        init["me"]["account"].as_str().unwrap().to_string()
+    };
+    let join = |account: bool| {
+        let code = host.code();
+        async move {
+            let (s, head, _) = http(port, "POST", "/api/join", None, json!({"code": code, "name":"HP", "account": account}).to_string().as_bytes()).await;
+            assert_eq!(s, 200, "{head}");
+            head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().split(';').next().unwrap().to_string()
+        }
+    };
+    // A normal QR: the phone is its own account.
+    let plain = account_of(join(false).await).await;
+    assert_ne!(plain, desk.profile().account);
+    // The one-account QR: same account as the computer.
+    let linked = account_of(join(true).await).await;
+    assert_eq!(linked, desk.profile().account);
+}

@@ -568,7 +568,12 @@ pub fn run() {
             let web = {
                 let opts = sapaku_web::WebOptions { data_dir: web_dir, port: sapaku_web::DEFAULT_PORT, host_name: node.profile().name, discovery: true };
                 match tauri::async_runtime::block_on(sapaku_web::WebHost::start(opts)) {
-                    Ok(w) => Some(w),
+                    Ok(w) => {
+                        // Phones that join with the "one account" QR use this computer's account.
+                        let n = node.clone();
+                        w.set_account_source(move || n.account_secret());
+                        Some(w)
+                    }
                     Err(e) => {
                         tracing::warn!("Sapaku Web: {e:#}");
                         None
