@@ -1036,6 +1036,21 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
             }
             // `text` = the file's content; `all` = confirmed that it belongs to another account.
             "importChats" => serde_json::to_value(n.import_backup(req.text.unwrap_or_default().as_bytes(), req.all.unwrap_or(false))?)?,
+            // Linked devices: show a code, join with a code, leave, list my other devices.
+            "linkStart" => serde_json::to_value(n.start_link())?,
+            "linkStop" => {
+                n.stop_link();
+                serde_json::Value::Null
+            }
+            "link" => {
+                n.link_device(req.peer.context("peer")?, &req.text.unwrap_or_default()).await?;
+                serde_json::to_value(n.profile())?
+            }
+            "unlink" => {
+                n.unlink().await?;
+                serde_json::to_value(n.profile())?
+            }
+            "ownDevices" => serde_json::to_value(n.own_devices())?,
             "message" => serde_json::to_value(n.message(req.id.context("id")?)?)?,
             "typing" => {
                 n.send_typing(req.peer, req.typing.unwrap_or(false)).await;

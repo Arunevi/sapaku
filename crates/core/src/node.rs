@@ -1,5 +1,6 @@
 //! The running chat node: identity, discovery, connections, chat and file transfer.
 
+use crate::account::{self, Account, LinkOffer, SyncPayload, SyncPref};
 use crate::proto::*;
 use crate::secure::{self, SecureReader, SecureWriter};
 use crate::store::{ChatMessage, ContactPref, Group, Store};
@@ -81,6 +82,8 @@ pub struct Profile {
     pub needs_name: bool,
     /// Profile photo as a data: URL, if set.
     pub photo: Option<String>,
+    /// My account id (hex). Devices with the same id are the same person.
+    pub account: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -94,6 +97,8 @@ pub struct PeerView {
     pub fingerprint: Option<String>,
     /// Profile photo as a data: URL, if the contact has one.
     pub photo: Option<String>,
+    /// The account (hex) this device belongs to, if it proved one. Same value = same person.
+    pub account: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +159,11 @@ pub enum Event {
     Deleted { msg_id: Uuid },
     /// A group was made or changed (name, members), or I left it.
     Group(Group),
+    /// Messages arrived from another device of my own account: reload what is on screen.
+    #[serde(rename_all = "camelCase")]
+    Synced { new_messages: usize },
+    /// My account changed (joined or left a device family) or a linked device appeared.
+    Account,
 }
 
 struct Peer {
@@ -167,6 +177,7 @@ struct Peer {
     photo: Option<String>,
     /// What the current connection understands beyond plain chat (see [`Wire::Caps`]).
     caps: u16,
+    account: Option<[u8; 32]>,
 }
 
 impl Peer {
@@ -211,6 +222,11 @@ struct Inner {
     /// Background loops and connection readers, aborted by [`Node::stop`].
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     stopped: AtomicBool,
+    account: Mutex<Account>,
+    /// A code I am showing so another device can join my account.
+    link_offer: Mutex<Option<LinkOffer>>,
+    /// I asked this device to let me join; the answer arrives here.
+    link_wait: Mutex<Option<(Uuid, tokio::sync::oneshot::Sender<bool>)>>,
 }
 
 /// Cheap to clone handle to the running node.
@@ -254,6 +270,26 @@ pub fn fingerprint(key: &[u8; 32]) -> String {
     let h = Sha256::digest(key);
     let hexs = hex::encode_upper(&h[..10]);
     hexs.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ")
+}
+
+/// Splits messages into groups that serialize to at most [`account::MAX_SYNC_CHUNK`] bytes each.
+/// A single message that is still too big is dropped.
+fn split_messages(msgs: Vec<crate::backup::BackupMessage>) -> Vec<Vec<crate::backup::BackupMessage>> {
+    if msgs.is_empty() {
+        return vec![];
+    }
+    let size = serde_json::to_vec(&msgs).map(|v| v.len()).unwrap_or(usize::MAX);
+    if size <= account::MAX_SYNC_CHUNK {
+        return vec![msgs];
+    }
+    if msgs.len() == 1 {
+        return vec![];
+    }
+    let mut a = msgs;
+    let b = a.split_off(a.len() / 2);
+    let mut out = split_messages(a);
+    out.extend(split_messages(b));
+    out
 }
 
 fn now_ms() -> i64 {
@@ -369,6 +405,9 @@ impl Node {
                 replied: Mutex::new(HashMap::new()),
                 tasks: Mutex::new(Vec::new()),
                 stopped: AtomicBool::new(false),
+                account: Mutex::new(Account::load_or_create(&opts.data_dir)?),
+                link_offer: Mutex::new(None),
+                link_wait: Mutex::new(None),
             }),
         };
         let n = node.clone();
@@ -456,6 +495,7 @@ impl Node {
             tcp_port: self.tcp_port(),
             needs_name: !self.inner.named.load(Ordering::Relaxed),
             photo: self.inner.photo.read().unwrap().as_deref().map(photo_url),
+            account: hex::encode(self.my_account()),
         }
     }
 
@@ -549,6 +589,7 @@ impl Node {
             online: p.online,
             fingerprint: p.pubkey.as_ref().map(fingerprint),
             photo: p.photo.clone(),
+            account: p.account.map(hex::encode),
         }
     }
 
@@ -574,6 +615,7 @@ impl Node {
     }
 
     fn update_peer(&self, id: Uuid, f: impl FnOnce(&mut Peer)) {
+        let known_account = lock(&self.inner.store).peer_account(id).ok().flatten();
         let view = {
             let mut peers = lock(&self.inner.peers);
             let p = peers.entry(id).or_insert_with(|| Peer {
@@ -586,6 +628,7 @@ impl Node {
                 online: false,
                 photo: self.cached_photo(id),
                 caps: 0,
+                account: known_account,
             });
             let before = Self::peer_view(id, p);
             f(p);
@@ -884,6 +927,7 @@ impl Node {
                 let _ = w.send(&bytes).await;
             });
         }
+        self.send_claim(&writer);
         // Our photo goes separately: Hello stays small, and older versions ignore it.
         if let Some(jpeg) = self.inner.photo.read().unwrap().clone() {
             if let Ok(bytes) = encode(&Wire::Photo { jpeg }) {
@@ -930,6 +974,7 @@ impl Node {
                         return;
                     }
                 }
+                n.flush_fanout(id, &w).await;
                 let removed = lock(&n.inner.store).pending_deletes(id).unwrap_or_default();
                 for msg_id in removed {
                     let Ok(b) = encode(&Wire::Delete { msg_id }) else { continue };
@@ -1019,8 +1064,42 @@ impl Node {
                     self.emit(Event::Deleted { msg_id });
                 }
             }
+            Wire::AccountClaim { account, sig } => self.receive_claim(from, account, &sig),
+            Wire::LinkRequest { proof } => self.receive_link_request(from, proof, writer).await?,
+            Wire::LinkGrant { secret } => {
+                let waiting = lock(&self.inner.link_wait).take();
+                match waiting {
+                    Some((to, tx)) if to == from => {
+                        lock(&self.inner.account).adopt(secret)?;
+                        self.announce_account().await;
+                        self.emit(Event::Account);
+                        let _ = tx.send(true);
+                    }
+                    other => *lock(&self.inner.link_wait) = other,
+                }
+            }
+            Wire::LinkDeny => {
+                let waiting = lock(&self.inner.link_wait).take();
+                match waiting {
+                    Some((to, tx)) if to == from => {
+                        let _ = tx.send(false);
+                    }
+                    other => *lock(&self.inner.link_wait) = other,
+                }
+            }
+            Wire::SyncBatch { data } => {
+                // Only my own other devices may write into my history.
+                if self.is_own_device(from) {
+                    match self.apply_sync(&data) {
+                        Ok(n) if n > 0 => self.emit(Event::Synced { new_messages: n }),
+                        Ok(_) => {}
+                        Err(e) => tracing::debug!("sync from {from}: {e:#}"),
+                    }
+                }
+            }
             Wire::Ack { msg_id } => {
                 let store = lock(&self.inner.store);
+                store.fanout_done(msg_id, from)?;
                 store.group_outbox_done(msg_id, from)?;
                 store.mark_delivered(msg_id)?;
                 drop(store);
@@ -1045,6 +1124,7 @@ impl Node {
                         ..Default::default()
                     };
                     if lock(&self.inner.store).insert(&m)? {
+                        self.push_to_own(&m);
                         self.emit(Event::Message(m));
                     }
                     writer.send(&encode(&Wire::Ack { msg_id })?).await?;
@@ -1109,6 +1189,8 @@ impl Node {
         if let Err(e) = self.send_to(peer, &chat_wire(&m, self.caps_of(peer))).await {
             tracing::debug!("send to {peer} later: {e:#}");
         }
+        self.fanout_direct(peer, &m).await;
+        self.push_to_own(&m);
         Ok(m)
     }
 
@@ -1128,6 +1210,7 @@ impl Node {
             async move { self.send_to(*id, &w).await }
         });
         let ok = futures_join_all(sends).await.into_iter().filter(|r| r.is_ok()).count();
+        self.push_to_own(&m);
         Ok((m, ok))
     }
 
@@ -1141,6 +1224,7 @@ impl Node {
         // A message sent again after a reconnect is only confirmed, not shown twice.
         if lock(&self.inner.store).insert(&m)? {
             self.emit(Event::Typing { peer: from, room, typing: false });
+            self.push_to_own(&m);
             self.emit(Event::Message(m));
         }
         writer.send(&encode(&Wire::Ack { msg_id })?).await?;
@@ -1150,6 +1234,14 @@ impl Node {
     /// The direct chat with `peer` is open on screen: tell them their messages were read.
     /// Only over a connection that is already up; otherwise next time the chat is opened.
     pub async fn mark_read(&self, peer: Uuid) -> Result<usize> {
+        let mut total = self.mark_read_one(peer).await?;
+        for s in self.siblings_of(peer) {
+            total += self.mark_read_one(s).await.unwrap_or(0);
+        }
+        Ok(total)
+    }
+
+    async fn mark_read_one(&self, peer: Uuid) -> Result<usize> {
         let ids = lock(&self.inner.store).unread_from(peer)?;
         if ids.is_empty() {
             return Ok(0);
@@ -1198,7 +1290,279 @@ impl Node {
             }
         }
         self.emit(Event::Deleted { msg_id });
+        let removed = lock(&self.inner.store).get(msg_id);
+        if let Ok(Some(m)) = removed {
+            self.push_to_own(&m);
+        }
         Ok(())
+    }
+
+    // ---------- accounts: several devices, one person ----------
+
+    fn my_account(&self) -> [u8; 32] {
+        lock(&self.inner.account).id()
+    }
+
+    fn send_claim(&self, w: &SecureWriter) {
+        let sig = lock(&self.inner.account).claim(self.my_id(), &self.inner.public_key);
+        if let Ok(b) = encode(&Wire::AccountClaim { account: self.my_account(), sig }) {
+            let w = w.clone();
+            tokio::spawn(async move {
+                let _ = w.send(&b).await;
+            });
+        }
+    }
+
+    /// After my account changed: tell everyone connected which account I belong to now.
+    async fn announce_account(&self) {
+        let writers: Vec<SecureWriter> = lock(&self.inner.conns).values().map(|(_, w)| w.clone()).collect();
+        for w in writers {
+            self.send_claim(&w);
+        }
+    }
+
+    fn receive_claim(&self, from: Uuid, account: [u8; 32], sig: &[u8]) {
+        let Some(key) = lock(&self.inner.peers).get(&from).and_then(|p| p.pubkey) else { return };
+        if !account::verify_claim(&account, sig, from, &key) {
+            return;
+        }
+        let _ = lock(&self.inner.store).set_peer_account(from, &account);
+        self.update_peer(from, |p| p.account = Some(account));
+        if account == self.my_account() {
+            self.emit(Event::Account);
+            let n = self.clone();
+            tokio::spawn(async move { n.sync_to(from).await });
+        } else {
+            let n = self.clone();
+            tokio::spawn(async move {
+                if let Ok(w) = n.writer_for(from).await {
+                    n.flush_fanout(from, &w).await;
+                }
+            });
+        }
+    }
+
+    /// My other devices (same account), known from their signed claims.
+    pub fn own_devices(&self) -> Vec<Uuid> {
+        let me = self.my_account();
+        let me_id = self.my_id();
+        lock(&self.inner.store).peers_of_account(&me).unwrap_or_default().into_iter().filter(|i| *i != me_id).collect()
+    }
+
+    fn is_own_device(&self, id: Uuid) -> bool {
+        lock(&self.inner.store).peer_account(id).ok().flatten() == Some(self.my_account())
+    }
+
+    /// The other devices of the person behind `peer` (not mine).
+    fn siblings_of(&self, peer: Uuid) -> Vec<Uuid> {
+        let mine = self.my_account();
+        let st = lock(&self.inner.store);
+        match st.peer_account(peer) {
+            Ok(Some(a)) if a != mine => st.peers_of_account(&a).unwrap_or_default().into_iter().filter(|i| *i != peer).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// A message to one device of a person also goes to their other devices; the ones that
+    /// are away get it when they connect.
+    async fn fanout_direct(&self, peer: Uuid, m: &ChatMessage) {
+        for s in self.siblings_of(peer) {
+            let online = lock(&self.inner.peers).get(&s).is_some_and(|p| p.online);
+            if online && self.send_to(s, &chat_wire(m, self.caps_of(s))).await.is_ok() {
+                continue;
+            }
+            let _ = lock(&self.inner.store).fanout_add(m.id, s);
+        }
+    }
+
+    async fn flush_fanout(&self, id: Uuid, w: &SecureWriter) {
+        let waiting = lock(&self.inner.store).fanout_for(id).unwrap_or_default();
+        for m in waiting {
+            let Ok(b) = encode(&chat_wire(&m, self.caps_of(id))) else { continue };
+            if w.send(&b).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Shows a code on this device. Another device types it to join this account.
+    pub fn start_link(&self) -> String {
+        let o = LinkOffer::new();
+        let code = o.code.clone();
+        *lock(&self.inner.link_offer) = Some(o);
+        code
+    }
+
+    pub fn stop_link(&self) {
+        *lock(&self.inner.link_offer) = None;
+    }
+
+    async fn receive_link_request(&self, from: Uuid, proof: [u8; 32], writer: &SecureWriter) -> Result<()> {
+        let guest_key = lock(&self.inner.peers).get(&from).and_then(|p| p.pubkey);
+        let ok = {
+            let mut o = lock(&self.inner.link_offer);
+            match (o.as_mut(), guest_key) {
+                (Some(offer), Some(gk)) if offer.valid() => {
+                    if account::link_proof(&offer.code, &self.inner.public_key, &gk) == proof {
+                        *o = None;
+                        true
+                    } else {
+                        offer.tries += 1;
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        if ok {
+            let secret = lock(&self.inner.account).secret();
+            writer.send(&encode(&Wire::LinkGrant { secret })?).await?;
+            self.emit(Event::Account);
+        } else {
+            writer.send(&encode(&Wire::LinkDeny)?).await?;
+        }
+        Ok(())
+    }
+
+    /// Join the account of the device `host` by typing the code it shows. From now on the
+    /// two devices are one person and copy their chats to each other.
+    pub async fn link_device(&self, host: Uuid, code: &str) -> Result<()> {
+        let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        if code.len() != 6 {
+            bail!("kode harus 6 angka");
+        }
+        let host_key = lock(&self.inner.peers).get(&host).and_then(|p| p.pubkey).context("perangkat itu belum terhubung")?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *lock(&self.inner.link_wait) = Some((host, tx));
+        let proof = account::link_proof(&code, &host_key, &self.inner.public_key);
+        if let Err(e) = self.send_to(host, &Wire::LinkRequest { proof }).await {
+            *lock(&self.inner.link_wait) = None;
+            return Err(e);
+        }
+        let res = tokio::time::timeout(Duration::from_secs(10), rx).await;
+        *lock(&self.inner.link_wait) = None;
+        match res {
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => bail!("kode salah atau sudah kedaluwarsa"),
+            _ => bail!("tidak ada jawaban dari perangkat itu"),
+        }
+    }
+
+    /// Leave the account: this device becomes a separate person again. Chats already copied stay.
+    pub async fn unlink(&self) -> Result<()> {
+        lock(&self.inner.account).reset()?;
+        self.announce_account().await;
+        self.emit(Event::Account);
+        Ok(())
+    }
+
+    /// Copies chats to another device of mine: everything new since the last time.
+    async fn sync_to(&self, to: Uuid) {
+        if let Err(e) = self.try_sync_to(to).await {
+            tracing::debug!("sync to {to}: {e:#}");
+        }
+    }
+
+    async fn try_sync_to(&self, to: Uuid) -> Result<()> {
+        const WINDOW_MS: i64 = 7 * 24 * 3600 * 1000;
+        let started = now_ms();
+        let (me, name) = {
+            let m = self.inner.me.read().unwrap();
+            (m.0, m.1.clone())
+        };
+        let (mut backup, prefs, last) = {
+            let st = lock(&self.inner.store);
+            let last = st.last_sync(to)?;
+            let since = if last == 0 { 0 } else { last - WINDOW_MS };
+            let b = st.export_since((me, name.clone()), &crate::backup::Scope::All, started, since)?;
+            let prefs: Vec<SyncPref> =
+                st.prefs()?.into_iter().map(|p| SyncPref { key: p.key, nick: p.nick, star: p.star, mute: p.mute }).collect();
+            (b, prefs, last)
+        };
+        let _ = last;
+        let named = self.inner.named.load(Ordering::Relaxed).then_some(name);
+        // The chat between these two devices themselves stays out.
+        backup.messages.retain(|m| !(m.room == "direct" && m.peer == to));
+        let messages = std::mem::take(&mut backup.messages);
+        let mut chunks = vec![SyncPayload { backup: Some(backup), prefs, name: named }];
+        for c in split_messages(messages) {
+            let mut b = chunks[0].backup.clone().unwrap();
+            b.contacts.clear();
+            b.groups.clear();
+            b.messages = c;
+            chunks.push(SyncPayload { backup: Some(b), ..Default::default() });
+        }
+        for c in chunks {
+            let data = serde_json::to_vec(&c)?;
+            if data.len() > account::MAX_SYNC_CHUNK + 8 * 1024 {
+                continue;
+            }
+            self.send_to(to, &Wire::SyncBatch { data }).await?;
+        }
+        lock(&self.inner.store).set_last_sync(to, started)?;
+        Ok(())
+    }
+
+    /// Hand a new or changed message to my other devices that are online right now.
+    fn push_to_own(&self, m: &ChatMessage) {
+        let targets: Vec<Uuid> = self.own_devices().into_iter().filter(|d| lock(&self.inner.peers).get(d).is_some_and(|p| p.online)).collect();
+        if targets.is_empty() {
+            return;
+        }
+        let (me, name) = {
+            let x = self.inner.me.read().unwrap();
+            (x.0, x.1.clone())
+        };
+        let m = m.clone();
+        let n = self.clone();
+        tokio::spawn(async move {
+            for to in targets {
+                if m.room == Room::Direct && m.peer == to {
+                    continue;
+                }
+                let b = lock(&n.inner.store).backup_of((me, name.clone()), &crate::backup::Scope::All, vec![m.clone()], now_ms(), false);
+                let Ok(b) = b else { continue };
+                let Ok(data) = serde_json::to_vec(&SyncPayload { backup: Some(b), ..Default::default() }) else { continue };
+                if data.len() <= 60 * 1024 {
+                    let _ = n.send_to(to, &Wire::SyncBatch { data }).await;
+                }
+            }
+        });
+    }
+
+    /// Merges a chunk from another device of mine. Returns how many messages were new.
+    fn apply_sync(&self, data: &[u8]) -> Result<usize> {
+        let p: SyncPayload = serde_json::from_slice(data)?;
+        let me = self.my_id();
+        let store = lock(&self.inner.store);
+        let mut new = 0;
+        if let Some(b) = &p.backup {
+            // Groups first: they follow the account, so this device joins them too.
+            for g in &b.groups {
+                let old = store.group(g.id)?;
+                if old.as_ref().is_some_and(|o| o.rev >= g.rev) {
+                    continue;
+                }
+                let origin = b.owner.id;
+                let mut members = g.members.clone();
+                if members.contains(&origin) && !members.contains(&me) {
+                    members.push(me);
+                }
+                let admin = if g.admin == origin { me } else { g.admin };
+                let left = old.as_ref().is_some_and(|o| o.left);
+                store.save_group(&Group { id: g.id, name: g.name.chars().take(MAX_GROUP_NAME).collect(), admin, members, rev: g.rev, left })?;
+                if let Some(g) = store.group(g.id)? {
+                    let _ = self.inner.events.send(Event::Group(g));
+                }
+            }
+            new = store.import(b, me, true)?.new_messages;
+        }
+        for pf in &p.prefs {
+            if store.pref(&pf.key)?.nick.is_none() && !store.pref(&pf.key)?.star && !store.pref(&pf.key)?.mute {
+                store.set_pref(&ContactPref { key: pf.key.clone(), nick: pf.nick.clone(), star: pf.star, mute: pf.mute })?;
+            }
+        }
+        Ok(new)
     }
 
     // ---------- groups ----------
@@ -1366,6 +1730,7 @@ impl Node {
             let targets = self.online_among(&others);
             futures_join_all(targets.iter().map(|id| self.send_to(*id, &wire))).await;
         }
+        self.push_to_own(&m);
         Ok(m)
     }
 
@@ -1432,7 +1797,15 @@ impl Node {
 
     /// `peer` None = public room.
     pub fn history(&self, peer: Option<Uuid>, limit: usize) -> Result<Vec<ChatMessage>> {
-        lock(&self.inner.store).history(peer, limit)
+        // A person with several devices is one chat: show what came from all of them.
+        match peer {
+            Some(p) => {
+                let mut ids = vec![p];
+                ids.extend(self.siblings_of(p));
+                lock(&self.inner.store).history_multi(&ids, limit)
+            }
+            None => lock(&self.inner.store).history(None, limit),
+        }
     }
 
     // ---------- file transfer ----------

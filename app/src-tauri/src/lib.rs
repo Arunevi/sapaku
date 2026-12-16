@@ -178,6 +178,35 @@ fn android_notify(app: &tauri::AppHandle, node: &Node, ev: &Event) {
     mobile::notify(app, &key, &title, &body, call);
 }
 
+/// Show a code on this device so another device can join this account.
+#[tauri::command]
+fn link_start(s: tauri::State<'_, AppState>) -> String {
+    s.node.start_link()
+}
+
+#[tauri::command]
+fn link_stop(s: tauri::State<'_, AppState>) {
+    s.node.stop_link()
+}
+
+/// Join the account of the nearby device `host` with the code it shows.
+#[tauri::command]
+async fn link_device(s: tauri::State<'_, AppState>, host: String, code: String) -> R<Profile> {
+    s.node.link_device(parse_id(&host)?, &code).await.map_err(|e| format!("{e:#}"))?;
+    Ok(s.node.profile())
+}
+
+#[tauri::command]
+async fn unlink(s: tauri::State<'_, AppState>) -> R<Profile> {
+    s.node.unlink().await.map_err(|e| format!("{e:#}"))?;
+    Ok(s.node.profile())
+}
+
+#[tauri::command]
+fn own_devices(s: tauri::State<'_, AppState>) -> Vec<String> {
+    s.node.own_devices().iter().map(|i| i.to_string()).collect()
+}
+
 #[tauri::command]
 fn list_peers(s: tauri::State<'_, AppState>) -> Vec<PeerView> {
     s.node.peers()
@@ -559,6 +588,11 @@ pub fn run() {
             set_profile,
             set_photo,
             list_peers,
+            link_start,
+            link_stop,
+            link_device,
+            unlink,
+            own_devices,
             history,
             send_direct,
             send_public,

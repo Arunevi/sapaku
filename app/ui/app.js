@@ -76,7 +76,12 @@ const size = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + 
 const extOf = (name) => { const e = (name.split('.').pop() || '').toUpperCase(); return e && e !== name.toUpperCase() ? e.slice(0, 4) : 'FILE'; };
 const peerName = (id) => S.prefs.get(id)?.nick || S.peers.get(id)?.name || 'Tidak dikenal';
 const prefOf = (key) => S.prefs.get(key) || { key, nick: null, star: false, mute: false };
-const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.room === 'group' ? 'g:' + m.group : m.peer);
+// Linked devices: devices with the same account are one person (my own ones are hidden).
+const accOf = (id) => S.peers.get(id)?.account || null;
+const isOwn = (id) => !!S.me && !!accOf(id) && accOf(id) === S.me.account;
+const devicesOf = (id) => { const a = accOf(id); return !a || isOwn(id) ? [id] : [...S.peers.values()].filter((p) => p.account === a).map((p) => p.id); };
+const canon = (id) => { const d = devicesOf(id); return d.length > 1 ? d.slice().sort()[0] : id; };
+const keyOf = (m) => (m.room === 'public' ? PUBLIC : m.room === 'group' ? 'g:' + m.group : canon(m.peer));
 // Group chats use the key "g:<id>"; everything else stays a person's id or PUBLIC.
 const isGroup = (key) => typeof key === 'string' && key.startsWith('g:');
 const gid = (key) => key.slice(2);
@@ -90,7 +95,8 @@ const avatar = (id, name, st, sm) => {
   const ph = photoOf(id);
   return `<span class="av${sm ? ' sm' : ''}${ph ? ' ph' : ''}" style="background:${colorOf(id)}${ph ? ` center/cover no-repeat url(${ph})` : ''}">${ph ? '' : esc(initials(name))}${st ? `<span class="dot ${st}"></span>` : ''}</span>`;
 };
-const peerSt = (p) => (p.online ? p.status : 'offline');
+const anyOnline = (id) => devicesOf(id).some((d) => S.peers.get(d)?.online);
+const peerSt = (p) => (anyOnline(p.id) ? p.status : 'offline');
 const err = (e) => toast('Gagal', String(e), 'bad');
 
 // ---------- calls (telpon & video call, see call.js) ----------
@@ -98,7 +104,7 @@ const calls = window.SapakuCall({
   send: (peer, obj) => invoke('send_signal', { peer, data: JSON.stringify(obj) }),
   name: (id) => peerName(id),
   avatar: (id) => avatar(id, peerName(id)),
-  online: (id) => !!S.peers.get(id)?.online,
+  online: (id) => anyOnline(id),
   self: () => S.me?.id || '',
   // Android: the web view cannot capture the screen, the app does it (SapakuPlugin.kt).
   nativeShare: ANDROID ? { start: () => invoke('mobile', { cmd: 'startScreenShare' }), stop: () => invoke('mobile', { cmd: 'stopScreenShare' }) } : null,
@@ -214,12 +220,12 @@ function typingNames(key) {
 }
 function renderContacts() {
   const q = S.search.trim().toLowerCase();
-  const peers = [...S.peers.values()].filter((p) => !q || peerName(p.id).toLowerCase().includes(q) || p.name.toLowerCase().includes(q));
+  const peers = [...S.peers.values()].filter((p) => !isOwn(p.id) && canon(p.id) === p.id).filter((p) => !q || peerName(p.id).toLowerCase().includes(q) || p.name.toLowerCase().includes(q));
   const byName = (a, b) => peerName(a.id).localeCompare(peerName(b.id));
-  const starred = peers.filter((p) => prefOf(p.id).star).sort((a, b) => (b.online - a.online) || lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
+  const starred = peers.filter((p) => prefOf(p.id).star).sort((a, b) => (anyOnline(b.id) - anyOnline(a.id)) || lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
   const rest = peers.filter((p) => !prefOf(p.id).star);
-  const online = rest.filter((p) => p.online).sort((a, b) => lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
-  const offline = rest.filter((p) => !p.online).sort(byName);
+  const online = rest.filter((p) => anyOnline(p.id)).sort((a, b) => lastOf(b.id).ts - lastOf(a.id).ts || byName(a, b));
+  const offline = rest.filter((p) => !anyOnline(p.id)).sort(byName);
   const item = (key, avHtml, name, cls = '') => {
     const l = lastOf(key);
     const ty = typingNames(key);
@@ -229,7 +235,7 @@ function renderContacts() {
     const marks = (pr.star ? `<span class="mk star" role="img" aria-label="Berbintang">${ICON.star}</span>` : '') + (pr.mute ? `<span class="mk" role="img" aria-label="Dibisukan">${ICON.mute}</span>` : '');
     return `<button class="ci${S.active === key && S.view === 'chat' ? ' on' : ''}${cls}" data-key="${esc(key)}">${avHtml}<span class="meta"><span class="r1"><span class="nm">${esc(name)}</span>${marks}<span class="tm">${l.ts ? hhmm(l.ts) : ''}</span></span><span class="r1">${pv}${u ? `<span class="badge${key === PUBLIC ? ' amber' : ''}${pr.mute ? ' muted' : ''}">${u}</span>` : ''}</span></span></button>`;
   };
-  const row = (p, cls = '') => item(p.id, avatar(p.id, peerName(p.id), peerSt(p)), peerName(p.id), cls || (p.online ? '' : ' off'));
+  const row = (p, cls = '') => item(p.id, avatar(p.id, peerName(p.id), peerSt(p)), peerName(p.id), cls || (anyOnline(p.id) ? '' : ' off'));
   let h = item(PUBLIC, `<span class="av public">${ICON.mega}</span>`, 'Ruang Umum');
   const groups = [...S.groups.values()].filter((g) => !q || g.name.toLowerCase().includes(q))
     .sort((a, b) => (a.left - b.left) || lastOf('g:' + b.id).ts - lastOf('g:' + a.id).ts || a.name.localeCompare(b.name));
@@ -575,7 +581,7 @@ function closeGroupModal() { $('#groupModal').hidden = true; openGroupId = null;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#groupModal').hidden) closeGroupModal(); });
 function openNewGroup() {
   closeChatMenu();
-  const people = [...S.peers.keys()].sort(byPeerName);
+  const people = [...S.peers.keys()].filter((i) => !isOwn(i) && canon(i) === i).sort(byPeerName);
   showGroupModal(`<div class="updtag">Grup baru</div>
     <h3>Buat grup</h3>
     <div class="field"><label for="gName">Nama grup</label><input id="gName" maxlength="60" autocomplete="off" placeholder="Misalnya Tim Keuangan"></div>
@@ -1028,6 +1034,27 @@ function renderTransfers() {
 }
 $('#transfersView').onclick = transferAction;
 
+async function renderLink() {
+  const box = $('#linkBody');
+  if (!box) return;
+  let own = [];
+  try { own = await invoke('own_devices'); } catch (_) { /* older core */ }
+  const nearby = [...S.peers.values()].filter((p) => p.online && !isOwn(p.id));
+  box.innerHTML = `${own.length ? `<div style="margin-bottom:8px">Perangkat tertaut: ${own.map((i) => `<b>${esc(S.peers.get(i)?.name || 'Perangkat lain')}</b> ${S.peers.get(i)?.online ? '(terhubung)' : '(tidak terlihat sekarang)'}`).join(', ')}.</div>` : '<div style="margin-bottom:8px">Belum ada perangkat lain yang tertaut.</div>'}
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><button class="pb sec" id="lkShow" type="button">Tampilkan kode di perangkat ini</button><span class="mono selectable" id="lkCode" style="font-size:20px;letter-spacing:3px"></span></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><select id="lkHost" style="min-width:150px">${nearby.length ? nearby.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') : '<option value="">Tidak ada perangkat terlihat</option>'}</select><input id="lkIn" inputmode="numeric" maxlength="6" placeholder="Kode 6 angka" style="width:130px"><button class="pb pri" id="lkJoin" type="button"${nearby.length ? '' : ' disabled'}>Gabung ke akun itu</button></div>
+    <div style="margin-top:6px">Cara: di perangkat A tekan "Tampilkan kode". Di perangkat B pilih A, ketik kodenya, lalu "Gabung". Kode berlaku 5 menit dan salah 3 kali akan hangus. B memakai akun A; chat yang sudah ada di B tetap ada dan digabung.</div>
+    ${own.length ? '<div class="row" style="margin-top:8px"><button class="pb sec" id="lkLeave" type="button">Lepas perangkat ini dari akun</button></div>' : ''}`;
+  $('#lkShow').onclick = async () => { try { const c = await invoke('link_start'); $('#lkCode').textContent = c.slice(0, 3) + ' ' + c.slice(3); } catch (e) { err(e); } };
+  $('#lkJoin').onclick = async () => {
+    const b = $('#lkJoin'); b.disabled = true;
+    try { S.me = await invoke('link_device', { host: $('#lkHost').value, code: $('#lkIn').value }); toast('Tertaut', 'Perangkat ini sekarang satu akun dengan perangkat itu. Chat sedang disinkronkan.', 'info'); reloadAll(0); } catch (e) { err(e); b.disabled = false; }
+  };
+  if ($('#lkLeave')) $('#lkLeave').onclick = async () => {
+    if (!confirm('Lepas perangkat ini dari akun? Chat yang sudah tersinkron tetap ada di sini, tetapi perangkat ini tidak lagi dianggap satu akun.')) return;
+    try { S.me = await invoke('unlink'); toast('Terlepas', 'Perangkat ini kembali menjadi akun sendiri.', 'info'); reloadAll(0); } catch (e) { err(e); }
+  };
+}
 function renderSettings() {
   const me = S.me;
   $('#settingsView').innerHTML = `<h2 data-drag>Pengaturan</h2><p class="lead">Profil ini terlihat oleh semua orang di jaringan yang sama.</p>
@@ -1043,6 +1070,7 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    <div class="box" id="linkBox" style="flex-direction:column;align-items:stretch;gap:10px"><div class="meta"><span class="ct">Satu akun di banyak perangkat</span><span class="cs">Tautkan HP dan komputer Anda supaya dianggap satu akun: chat tersinkron di semua perangkat, dan orang lain melihat Anda sebagai satu kontak. Sinkron jalan saat perangkat berada di jaringan Wi-Fi/LAN yang sama.</span></div><div id="linkBody" class="cs">…</div></div>
     <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
@@ -1083,6 +1111,7 @@ function renderSettings() {
       if (el && r) el.textContent = r.mode === 'always' ? 'Jalan terus: pesan dan panggilan tetap masuk saat aplikasi ditutup' : r.mode === 'open' ? 'Hanya saat aplikasi dibuka: hemat baterai' : 'Belum dipilih';
     }).catch(() => {});
   }
+  renderLink();
   invoke('local_ips').then((ips) => { const el = $('#myIps'); if (el) el.textContent = ips.join(', ') || 'Tidak terhubung ke jaringan'; });
   T.app.getVersion().then((v) => { const el = $('#appVer'); if (el) el.textContent = 'versi ' + v; });
 }
@@ -1377,6 +1406,25 @@ async function refreshPeers() {
   list.forEach((p) => S.peers.set(p.id, p));
   renderContacts();
 }
+// My account changed or chats arrived from another of my devices: reload what is on screen.
+let reloadTimer = null;
+function reloadAll(fresh) {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => {
+    try {
+      S.me = await invoke('get_profile');
+      renderMe();
+      const open = S.active;
+      S.msgs.clear(); S.loaded.clear();
+      (await invoke('list_groups')).forEach((g) => S.groups.set(g.id, g));
+      await refreshPeers();
+      await Promise.all([...S.groups.keys()].map((id) => loadHistory('g:' + id).then((h) => mergeHistory('g:' + id, h)).catch(() => {})));
+      if (S.view === 'chat') await openChat(S.peers.has(open) ? canon(open) : open, false);
+      if (S.view === 'settings') renderSettings();
+      if (fresh) toast('Chat tersinkron', `${fresh} pesan baru dari perangkat Anda yang lain`, 'info');
+    } catch (_) { /* try again on the next event */ }
+  }, 400);
+}
 const speedTrack = new Map();
 function onEvent(ev) {
   switch (ev.type) {
@@ -1423,6 +1471,7 @@ function onEvent(ev) {
       break;
     }
     case 'deleted': markDeleted(ev.msgId); break;
+    case 'account': case 'synced': reloadAll(ev.type === 'synced' ? ev.newMessages : 0); break;
     case 'delivered': {
       let dm = null;
       for (const l of S.msgs.values()) { const m = l.find((x) => x.id === ev.msgId); if (m) { m.delivered = true; dm = m; } }

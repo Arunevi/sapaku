@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 directories = "6.0.0"
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 hex = "0.4.3"
 if-addrs = "0.16.0"
 postcard = { version = "1.2.0", features = ["use-std"] }
