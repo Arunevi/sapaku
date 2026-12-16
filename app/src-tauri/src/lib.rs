@@ -78,6 +78,12 @@ async fn web_remove_guest(s: tauri::State<'_, AppState>, id: String) -> R<sapaku
     Ok(w.status().await)
 }
 
+/// One-time code that signs a phone in again after the computer's address changed.
+#[tauri::command]
+fn web_rejoin_code(s: tauri::State<'_, AppState>, id: String) -> R<String> {
+    web(&s)?.rejoin_code(parse_id(&id)?).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn qr_svg(text: String) -> R<String> {
     sapaku_web::qr_svg(&text).map_err(|e| format!("{e:#}"))
@@ -470,6 +476,7 @@ pub fn run() {
             web_set_enabled,
             web_new_code,
             web_remove_guest,
+            web_rejoin_code,
             qr_svg,
             stage_begin,
             stage_append,

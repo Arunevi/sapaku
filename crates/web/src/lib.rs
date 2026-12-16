@@ -75,6 +75,8 @@ struct Server {
 
 /// How long a link from the plain page to the secure page works.
 const HANDOFF_FOR: Duration = Duration::from_secs(120);
+/// How long a "masuk lagi" QR for one phone works.
+const REJOIN_FOR: Duration = Duration::from_secs(15 * 60);
 
 struct Inner {
     opts: WebOptions,
@@ -85,6 +87,12 @@ struct Inner {
     host_name: Mutex<String>,
     /// One-time tokens that carry a phone's sign-in from the HTTP page to the HTTPS page.
     handoff: Mutex<HashMap<String, (String, Instant)>>,
+    /// One-time codes that sign a known phone in again (shown as a QR on the computer).
+    rejoin: Mutex<HashMap<String, (Uuid, Instant)>>,
+    /// This computer's own name on the LAN ("sapaku-ab12"), answered by mDNS as
+    /// sapaku-ab12.local. Phones that resolve it keep working when the computer's IP changes.
+    local_label: String,
+    mdns: Mutex<Option<mdns_sd::ServiceDaemon>>,
 }
 
 /// Cheap to clone handle to the web host.
@@ -116,6 +124,8 @@ pub struct WebStatus {
     pub qr_svg: Option<String>,
     /// Port of the HTTPS page used for calls, if it could start.
     pub secure_port: Option<u16>,
+    /// Address by name (http://sapaku-ab12.local:port/), when mDNS could start.
+    pub local_url: Option<String>,
     pub guests: Vec<GuestView>,
     pub error: Option<String>,
 }
@@ -123,6 +133,20 @@ pub struct WebStatus {
 #[derive(Serialize, Deserialize)]
 struct Settings {
     enabled: bool,
+}
+
+/// Stable LAN name for this computer, made once and kept in local-name.txt.
+fn local_label(dir: &Path) -> String {
+    let path = dir.join("local-name.txt");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let s = s.trim();
+        if s.len() <= 40 && s.starts_with("sapaku-") && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return s.to_string();
+        }
+    }
+    let label = format!("sapaku-{}", &random_hex(3)[..5]);
+    let _ = std::fs::write(&path, &label);
+    label
 }
 
 fn now_ms() -> i64 {
@@ -197,6 +221,9 @@ impl WebHost {
                 server: Mutex::new(None),
                 host_name: Mutex::new(opts.host_name.clone()),
                 handoff: Mutex::new(HashMap::new()),
+                rejoin: Mutex::new(HashMap::new()),
+                local_label: local_label(&opts.data_dir),
+                mdns: Mutex::new(None),
                 opts,
             }),
         };
@@ -243,7 +270,70 @@ impl WebHost {
             }
         };
         *lock(&self.inner.server) = Some(Server { port, task: task.abort_handle(), secure });
+        if self.inner.opts.discovery {
+            match self.start_mdns(port) {
+                Ok(d) => *lock(&self.inner.mdns) = Some(d),
+                Err(e) => tracing::warn!("Sapaku Web mDNS: {e:#}"),
+            }
+        }
         Ok(())
+    }
+
+    /// Answer "sapaku-xxxx.local" with this computer's current LAN addresses.
+    fn start_mdns(&self, port: u16) -> Result<mdns_sd::ServiceDaemon> {
+        let d = mdns_sd::ServiceDaemon::new()?;
+        let label = &self.inner.local_label;
+        let ips: Vec<IpAddr> = ranked_ips().into_iter().map(IpAddr::V4).collect();
+        let info = mdns_sd::ServiceInfo::new("_sapaku-web._tcp.local.", label, &format!("{label}.local."), &ips[..], port, None)?.enable_addr_auto();
+        d.register(info)?;
+        Ok(d)
+    }
+
+    fn stop_mdns(&self) {
+        if let Some(d) = lock(&self.inner.mdns).take() {
+            let _ = d.shutdown();
+        }
+    }
+
+    /// http://sapaku-xxxx.local:port, while mDNS is answering.
+    fn local_base(&self) -> Option<String> {
+        if lock(&self.inner.mdns).is_none() {
+            return None;
+        }
+        Some(format!("http://{}.local:{}", self.inner.local_label, self.port()?))
+    }
+
+    /// One-time code that signs this phone in again, keeping its name, chats and files.
+    /// The app shows it as a QR (`http://<address>/?r=CODE`) next to the phone; works for 15 minutes.
+    pub fn rejoin_code(&self, id: Uuid) -> Result<String> {
+        if !lock(&self.inner.guests).contains_key(&id) {
+            bail!("HP ini sudah tidak terdaftar");
+        }
+        let code = new_code();
+        let mut m = lock(&self.inner.rejoin);
+        m.retain(|_, (g, t)| t.elapsed() < REJOIN_FOR && *g != id);
+        m.insert(code.clone(), (id, Instant::now()));
+        Ok(code)
+    }
+
+    fn rejoin(&self, code: &str) -> Result<(GuestRec, String)> {
+        let code = code.trim().to_uppercase();
+        let found = {
+            let mut m = lock(&self.inner.rejoin);
+            let key = m.keys().find(|k| eq_ct(k.as_bytes(), code.as_bytes())).cloned();
+            key.and_then(|k| m.remove(&k)).filter(|(_, t)| t.elapsed() < REJOIN_FOR)
+        };
+        let Some((id, _)) = found else { bail!("Kode masuk lagi sudah kedaluwarsa. Buat kode baru di komputer.") };
+        // A fresh secret: the phone's old sign-in (on an address that no longer works) ends.
+        let secret = random_hex(32);
+        let rec = {
+            let mut g = lock(&self.inner.guests);
+            let rec = g.get_mut(&id).context("HP ini sudah tidak terdaftar")?;
+            rec.secret_hash = sha_hex(&secret);
+            rec.clone()
+        };
+        self.save_guests()?;
+        Ok((rec.clone(), format!("{}.{}", rec.id, secret)))
     }
 
     async fn serve_secure(&self, http_port: u16, app: Router) -> Result<(u16, tokio::task::AbortHandle)> {
@@ -278,6 +368,7 @@ impl WebHost {
         if enabled {
             self.serve().await
         } else {
+            self.stop_mdns();
             if let Some(s) = lock(&self.inner.server).take() {
                 s.task.abort();
                 if let Some((_, t)) = s.secure {
@@ -337,7 +428,7 @@ impl WebHost {
             })
             .collect();
         guests.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.running.cmp(&a.running)).then(b.created.cmp(&a.created)));
-        WebStatus { enabled: port.is_some(), port, urls, qr_svg, secure_port: self.secure_port(), guests, error: None }
+        WebStatus { enabled: port.is_some(), port, urls, qr_svg, secure_port: self.secure_port(), local_url: self.local_base().map(|b| b + "/"), guests, error: None }
     }
 
     /// Disconnect a phone and forget it: its link stops working, its data is deleted.
@@ -362,6 +453,7 @@ impl WebHost {
 
     /// Stop every phone's node (call before the app exits).
     pub async fn shutdown(&self) {
+        self.stop_mdns();
         let all: Vec<Arc<Live>> = self.inner.live.lock().await.drain().map(|(_, l)| l).collect();
         for l in all {
             l.node.stop().await;
@@ -501,6 +593,10 @@ impl WebHost {
             .route("/api/me", get(api_me))
             .route("/api/secure", post(api_secure))
             .route("/masuk-aman", get(secure_enter))
+            .route("/api/ping", get(api_ping))
+            .route("/api/pindah", post(api_move))
+            .route("/masuk", get(plain_enter))
+            .route("/api/rejoin", post(api_rejoin))
             .route("/api/join", post(api_join))
             .route("/api/logout", post(api_logout))
             .route("/api/upload/{peer}", post(api_upload).layer(DefaultBodyLimit::disable()))
@@ -614,6 +710,65 @@ async fn api_secure(State(h): State<WebHost>, headers: HeaderMap) -> Response {
         m.insert(token.clone(), (cookie, Instant::now()));
     }
     Json(serde_json::json!({ "url": format!("https://{host}:{port}/masuk-aman?h={token}") })).into_response()
+}
+
+fn sign_in_cookie(cookie: &str) -> Option<HeaderValue> {
+    HeaderValue::from_str(&format!("{COOKIE}={cookie}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")).ok()
+}
+
+fn new_handoff(h: &WebHost, cookie: String) -> String {
+    let token = random_hex(24);
+    let mut m = lock(&h.inner.handoff);
+    m.retain(|_, (_, t)| t.elapsed() < HANDOFF_FOR);
+    m.insert(token.clone(), (cookie, Instant::now()));
+    token
+}
+
+/// Lets a page on the IP address check whether the name address reaches this same computer.
+async fn api_ping(State(h): State<WebHost>) -> Response {
+    (
+        [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "app": "sapaku", "name": h.inner.local_label })),
+    )
+        .into_response()
+}
+
+/// From a page on the IP address: a one-time link that opens the same page by name, still
+/// signed in, so the phone keeps working when the computer's IP address changes.
+async fn api_move(State(h): State<WebHost>, headers: HeaderMap) -> Response {
+    let Some((_, cookie)) = h.auth_cookie(&headers) else { return fail(StatusCode::UNAUTHORIZED, "belum masuk") };
+    let Some(base) = h.local_base() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "nama komputer belum aktif") };
+    let token = new_handoff(&h, cookie);
+    Json(serde_json::json!({ "url": format!("{base}/masuk?h={token}"), "name": format!("{}.local", h.inner.local_label) })).into_response()
+}
+
+/// Trade a one-time token for the sign-in cookie on this address (the name address).
+async fn plain_enter(State(h): State<WebHost>, req: Request) -> Response {
+    let token = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("h="))).unwrap_or("").to_string();
+    let found = lock(&h.inner.handoff).remove(&token).filter(|(_, t)| t.elapsed() < HANDOFF_FOR);
+    let mut res = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    if let Some(v) = found.and_then(|(c, _)| sign_in_cookie(&c)) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
+}
+
+#[derive(Deserialize)]
+struct RejoinReq {
+    code: String,
+}
+
+async fn api_rejoin(State(h): State<WebHost>, Json(req): Json<RejoinReq>) -> Response {
+    match h.rejoin(&req.code) {
+        Ok((g, cookie)) => {
+            let mut res = Json(MeView { id: g.id, name: g.name, host: h.host_name() }).into_response();
+            if let Some(v) = sign_in_cookie(&cookie) {
+                res.headers_mut().insert(header::SET_COOKIE, v);
+            }
+            res
+        }
+        Err(e) => fail(StatusCode::FORBIDDEN, format!("{e:#}")),
+    }
 }
 
 /// On the HTTPS page: trade the one-time token for the same sign-in cookie, then open the app.

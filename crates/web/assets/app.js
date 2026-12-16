@@ -582,9 +582,23 @@ function renderAll() {
 
 // ---------- join ----------
 const code = new URLSearchParams(location.search).get('k');
+const rejoinCode = new URLSearchParams(location.search).get('r');
 async function boot() {
   applyTheme();
   let me = null;
+  // "Masuk lagi" QR from the computer: same phone, same name and chats.
+  if (rejoinCode) {
+    try {
+      const r = await fetch('/api/rejoin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: rejoinCode }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) { history.replaceState(null, '', '/'); return start(true); }
+      history.replaceState(null, '', '/');
+      show('join');
+      $('#joinForm').hidden = true; $('#joinBtn').hidden = true; $('#joinNoCode').hidden = false;
+      $('#joinErr').textContent = j.error || 'Kode masuk lagi tidak berlaku';
+      return;
+    } catch {}
+  }
   try { const r = await fetch('/api/me', { cache: 'no-store' }); if (r.ok) me = await r.json(); } catch {}
   if (me) return start();
   show('join');
@@ -613,5 +627,35 @@ function start(animate) {
   if (animate) anim($('#main'), 'enter', 400);
   connBanner('Menyambung ke komputer…');
   connect();
+  setTimeout(moveToName, 1500);
+}
+
+// The computer's IP address can change (another Wi-Fi, a new lease). Its name address
+// (sapaku-xxxx.local) stays, so open Sapaku there once, still signed in.
+async function moveToName() {
+  if (location.protocol !== 'http:' || location.hostname.endsWith('.local') || location.hash.length > 1) return;
+  if (sessionStorage.getItem('moveTried')) return;
+  sessionStorage.setItem('moveTried', '1');
+  try {
+    const here = await (await fetch('/api/ping', { cache: 'no-store' })).json();
+    if (!here || !here.name) return;
+    const base = `http://${here.name}.local${location.port ? ':' + location.port : ''}`;
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 2500);
+    const there = await (await fetch(base + '/api/ping', { cache: 'no-store', signal: ctl.signal })).json();
+    clearTimeout(t);
+    if (!there || there.name !== here.name) return;
+    if (standalone()) {
+      // A Home Screen app keeps its own address; it can't move by itself.
+      if (!localStorage.getItem('moveHint')) {
+        localStorage.setItem('moveHint', '1');
+        toast('Pasang ulang di Layar Utama', `Buka ${base} di Safari lalu tambah ke Layar Utama, supaya tetap jalan walau alamat komputer berubah.`, { ms: 9000 });
+      }
+      return;
+    }
+    const r = await fetch('/api/pindah', { method: 'POST', cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.url && j.url.startsWith(base + '/')) location.replace(j.url);
+  } catch {}
 }
 boot();

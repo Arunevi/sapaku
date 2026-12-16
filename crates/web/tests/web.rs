@@ -313,3 +313,49 @@ async fn phone_switches_to_https_and_calls() {
     assert_eq!(ws_wait(&mut ws, |v| v["re"] == 1).await["ok"], true);
     wait_for(&mut brx, |e| matches!(e, Event::Signal { peer, data } if *peer == phone_id && data.contains("accept")).then_some(())).await;
 }
+
+#[tokio::test]
+async fn phone_rejoins_with_one_time_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = WebHost::start(WebOptions { data_dir: tmp.path().join("web"), port: 0, host_name: "Kantor-PC".into(), discovery: false }).await.unwrap();
+    let port = host.port().unwrap();
+
+    // The name check answers anyone, so a page on the old address can test the name address.
+    let (s, head, body) = http(port, "GET", "/api/ping", None, b"").await;
+    assert_eq!(s, 200);
+    assert!(head.to_lowercase().contains("access-control-allow-origin: *"), "{head}");
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["app"], "sapaku");
+
+    let code = host.code();
+    let (_, head, body) = http(port, "POST", "/api/join", None, json!({"code": code, "name":"Rika"}).to_string().as_bytes()).await;
+    let old = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().split(';').next().unwrap().to_string();
+    let id: uuid::Uuid = serde_json::from_slice::<Value>(&body).unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    // Without the name address running there is nothing to move to.
+    assert_eq!(http(port, "POST", "/api/pindah", None, b"").await.0, 401);
+    assert_eq!(http(port, "POST", "/api/pindah", Some(&old), b"").await.0, 503);
+
+    let rcode = host.rejoin_code(id).unwrap();
+    assert!(host.rejoin_code(uuid::Uuid::new_v4()).is_err());
+    assert_eq!(http(port, "POST", "/api/rejoin", None, json!({"code":"SALAH1"}).to_string().as_bytes()).await.0, 403);
+
+    let (s, head, body) = http(port, "POST", "/api/rejoin", None, json!({"code": rcode.to_lowercase()}).to_string().as_bytes()).await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&body));
+    let me: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(me["id"], id.to_string());
+    assert_eq!(me["name"], "Rika");
+    let fresh = head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().split(';').next().unwrap().to_string();
+    assert_ne!(fresh, old);
+    assert!(fresh.contains(&id.to_string()), "same phone, same chats");
+
+    // The code works once, and the old sign-in ends.
+    assert_eq!(http(port, "POST", "/api/rejoin", None, json!({"code": rcode}).to_string().as_bytes()).await.0, 403);
+    assert_eq!(http(port, "GET", "/api/me", Some(&old), b"").await.0, 401);
+    assert_eq!(http(port, "GET", "/api/me", Some(&fresh), b"").await.0, 200);
+    assert_eq!(host.status().await.guests.len(), 1);
+
+    // A one-time link with a bad token signs nobody in.
+    let (s, head, _) = http(port, "GET", "/masuk?h=abc", None, b"").await;
+    assert_eq!(s, 303);
+    assert!(!head.contains("set-cookie"));
+}

@@ -12,6 +12,7 @@ futures-util = "0.3.34"
 hex = "0.4.3"
 hyper = { version = "1", features = ["server"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server-auto", "service"] }
+mdns-sd = "0.23"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["pem", "ring"] }
 serde = { version = "1.0.230", features = ["derive"] }
