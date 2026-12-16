@@ -1,7 +1,7 @@
 # Versi satu file untuk Coolify "Dockerfile (tanpa Git)": salin seluruh isi ini ke Coolify.
 # Landing page (update-server/site) diunggah workflow Release ke <volume>/site dan disajikan di /.
 # /discover.json dan /discover/logo/* diteruskan ke layanan admin (update-server/admin) di
-# https://admin-sapaku.temuhati.site; kalau layanan itu mati, discover.json statis dari site dipakai sebagai cadangan.
+# https://sapaku-admin.31.56.43.3.sslip.io (alamat internal, tidak perlu diumumkan); halaman admin dibuka lewat https://sapaku.temuhati.site/admin; kalau layanan itu mati, discover.json statis dari site dipakai sebagai cadangan.
 FROM nginx:1.27-alpine
 RUN printf '%s\n' \
  'server {' \
@@ -16,9 +16,10 @@ RUN printf '%s\n' \
  '  location = /android { absolute_redirect off; return 302 /update/Sapaku.apk?t=$msec; }' \
  '  location /update/ { autoindex off; add_header Cache-Control "public, max-age=31536000, immutable"; }' \
  '  resolver 127.0.0.11 1.1.1.1 valid=60s ipv6=off;' \
- '  set $sapaku_admin https://admin-sapaku.temuhati.site;' \
- '  location = /discover.json { proxy_pass $sapaku_admin; proxy_ssl_server_name on; proxy_set_header Host admin-sapaku.temuhati.site; proxy_connect_timeout 3s; proxy_read_timeout 5s; proxy_intercept_errors on; error_page 400 401 403 404 500 502 503 504 = @discover_static; }' \
- '  location ^~ /discover/logo/ { proxy_pass $sapaku_admin; proxy_ssl_server_name on; proxy_set_header Host admin-sapaku.temuhati.site; proxy_connect_timeout 3s; proxy_read_timeout 5s; }' \
+ '  set $sapaku_admin https://sapaku-admin.31.56.43.3.sslip.io;' \
+ '  location = /discover.json { proxy_pass $sapaku_admin; proxy_ssl_server_name on; proxy_set_header Host sapaku-admin.31.56.43.3.sslip.io; proxy_connect_timeout 3s; proxy_read_timeout 5s; proxy_intercept_errors on; error_page 400 401 403 404 500 502 503 504 = @discover_static; }' \
+ '  location ^~ /discover/logo/ { proxy_pass $sapaku_admin; proxy_ssl_server_name on; proxy_set_header Host sapaku-admin.31.56.43.3.sslip.io; proxy_connect_timeout 3s; proxy_read_timeout 5s; }' \
+ '  location ^~ /admin { client_max_body_size 1m; proxy_pass $sapaku_admin; proxy_ssl_server_name on; proxy_set_header Host sapaku-admin.31.56.43.3.sslip.io; proxy_set_header X-Forwarded-Proto https; proxy_connect_timeout 3s; proxy_read_timeout 15s; }' \
  '  location @discover_static { root /usr/share/nginx/html/update/site; try_files /discover.json =404; default_type application/json; add_header Cache-Control "no-cache"; add_header Access-Control-Allow-Origin "*"; }' \
  '  location / { root /usr/share/nginx/html/update/site; try_files $uri /index.html @home; add_header Cache-Control "no-cache"; }' \
  '  location @home { default_type text/html; return 200 "<!doctype html><title>Sapaku</title><h1>Sapaku</h1><p>Server update untuk aplikasi Sapaku.</p>"; }' \
