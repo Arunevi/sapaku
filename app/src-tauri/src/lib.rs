@@ -1,6 +1,6 @@
 //! Tauri shell: exposes the chat core to the web UI as commands and events.
 
-use chat_core::{ChatMessage, ContactPref, Event, Node, NodeOptions, PeerView, Profile, Status, TransferView};
+use chat_core::{ChatMessage, ContactPref, Event, Group, Node, NodeOptions, PeerView, Profile, Status, TransferView};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tauri::{Emitter, Manager, RunEvent};
@@ -134,15 +134,20 @@ fn android_notify(app: &tauri::AppHandle, node: &Node, ev: &Event) {
     };
     let (key, title, body, call) = match ev {
         Event::Message(m) if !m.mine => {
-            let key = match m.room {
-                chat_core::Room::Public => "public".to_string(),
-                chat_core::Room::Direct => m.peer.to_string(),
+            let key = match (m.room, m.group) {
+                (chat_core::Room::Public, _) => "public".to_string(),
+                (chat_core::Room::Group, Some(g)) => format!("g:{g}"),
+                _ => m.peer.to_string(),
             };
             if node.contact_pref(&key).mute {
                 return;
             }
             match m.room {
                 chat_core::Room::Public => (key, "Ruang Umum".to_string(), format!("{}: {}", name(m.peer), clip(&m.text)), false),
+                chat_core::Room::Group => {
+                    let title = m.group.and_then(|g| node.group(g).ok().flatten()).map(|g| g.name).unwrap_or_else(|| "Grup".into());
+                    (key, title, format!("{}: {}", name(m.peer), clip(&m.text)), false)
+                }
                 chat_core::Room::Direct => (key, name(m.peer), clip(&m.text), false),
             }
         }
@@ -216,6 +221,40 @@ fn search_messages(s: tauri::State<'_, AppState>, q: String) -> R<Vec<ChatMessag
 #[tauri::command]
 fn get_message(s: tauri::State<'_, AppState>, id: String) -> R<Option<ChatMessage>> {
     s.node.message(parse_id(&id)?).map_err(err)
+}
+
+#[tauri::command]
+fn list_groups(s: tauri::State<'_, AppState>) -> R<Vec<Group>> {
+    s.node.groups().map_err(err)
+}
+
+#[tauri::command]
+fn group_history(s: tauri::State<'_, AppState>, id: String, limit: Option<usize>) -> R<Vec<ChatMessage>> {
+    s.node.group_history(parse_id(&id)?, limit.unwrap_or(200)).map_err(err)
+}
+
+#[tauri::command]
+async fn create_group(s: tauri::State<'_, AppState>, name: String, members: Vec<String>) -> R<Group> {
+    let members = members.iter().map(|m| parse_id(m)).collect::<R<Vec<_>>>()?;
+    s.node.create_group(name, members).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Rename (`name`) and/or set the members (`members`, me excluded) of a group.
+#[tauri::command]
+async fn update_group(s: tauri::State<'_, AppState>, id: String, name: Option<String>, members: Option<Vec<String>>) -> R<Group> {
+    let members = members.map(|l| l.iter().map(|m| parse_id(m)).collect::<R<Vec<_>>>()).transpose()?;
+    s.node.update_group(parse_id(&id)?, name, members).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn leave_group(s: tauri::State<'_, AppState>, id: String) -> R<Group> {
+    s.node.leave_group(parse_id(&id)?).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn send_group(s: tauri::State<'_, AppState>, id: String, text: String, reply_to: Option<String>) -> R<ChatMessage> {
+    let reply_to = reply_to.as_deref().map(parse_id).transpose()?;
+    s.node.send_group(parse_id(&id)?, text, reply_to).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -489,6 +528,12 @@ pub fn run() {
             delete_message,
             search_messages,
             get_message,
+            list_groups,
+            group_history,
+            create_group,
+            update_group,
+            leave_group,
+            send_group,
             send_typing,
             send_signal,
             connect_ip,

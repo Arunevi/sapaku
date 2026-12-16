@@ -35,9 +35,19 @@ async fn main() -> anyhow::Result<()> {
                 let _ = rxs[0].0.send_public("Rapat jam 3 jadi ya, semuanya".into()).await;
                 let _ = rxs[0].0.send_direct(p.0, "Rik, foto whiteboard tadi masih ada?".into()).await;
             }
-            for (n, rx) in rxs.iter_mut() {
+            for (i, (n, rx)) in rxs.iter_mut().enumerate() {
                 while let Ok(ev) = rx.try_recv() {
                     match ev {
+                        // Budi answers in groups too.
+                        Event::Message(m) if !m.mine && m.room == Room::Group && i == 0 => {
+                            let n = n.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(800)).await;
+                                if let Some(g) = m.group {
+                                    let _ = n.send_group(g, "Oke, dicatat di grup 👍".into(), Some(m.id)).await;
+                                }
+                            });
+                        }
                         Event::Message(m) if !m.mine && m.room == Room::Direct => {
                             let n = n.clone();
                             tokio::spawn(async move {

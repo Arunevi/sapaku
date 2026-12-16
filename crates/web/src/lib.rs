@@ -931,6 +931,10 @@ struct Req {
     name: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    group: Option<Uuid>,
+    #[serde(default)]
+    members: Option<Vec<Uuid>>,
 }
 
 async fn client(h: WebHost, g: GuestRec, live: Arc<Live>, socket: WebSocket) {
@@ -947,6 +951,7 @@ async fn client(h: WebHost, g: GuestRec, live: Arc<Live>, socket: WebSocket) {
         "host": h.host_name(),
         "peers": live.node.peers(),
         "transfers": live.node.transfers(),
+        "groups": live.node.groups().unwrap_or_default(),
     });
     let mut ok = tx.send(Message::Text(init.to_string().into())).await.is_ok();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
@@ -957,7 +962,7 @@ async fn client(h: WebHost, g: GuestRec, live: Arc<Live>, socket: WebSocket) {
                 Ok(s) => ok = tx.send(Message::Text(s.into())).await.is_ok(),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // Too far behind: let the page reload its state.
-                    let resync = serde_json::json!({ "ev": "init", "me": live.node.profile(), "host": h.host_name(), "peers": live.node.peers(), "transfers": live.node.transfers() });
+                    let resync = serde_json::json!({ "ev": "init", "me": live.node.profile(), "host": h.host_name(), "peers": live.node.peers(), "transfers": live.node.transfers(), "groups": live.node.groups().unwrap_or_default() });
                     ok = tx.send(Message::Text(resync.to_string().into())).await.is_ok();
                 }
                 Err(_) => ok = false,
@@ -1004,11 +1009,17 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
                 if text.trim().is_empty() {
                     bail!("pesan kosong");
                 }
-                match req.peer {
-                    Some(p) => serde_json::to_value(n.send_direct_reply(p, text, req.reply_to).await?)?,
-                    None => serde_json::to_value(n.send_public_reply(text, req.reply_to).await?.0)?,
+                match (req.group, req.peer) {
+                    (Some(g), _) => serde_json::to_value(n.send_group(g, text, req.reply_to).await?)?,
+                    (None, Some(p)) => serde_json::to_value(n.send_direct_reply(p, text, req.reply_to).await?)?,
+                    (None, None) => serde_json::to_value(n.send_public_reply(text, req.reply_to).await?.0)?,
                 }
             }
+            "groups" => serde_json::to_value(n.groups()?)?,
+            "groupHistory" => serde_json::to_value(n.group_history(req.id.context("id")?, req.limit.unwrap_or(200).min(1000))?)?,
+            "groupCreate" => serde_json::to_value(n.create_group(req.name.unwrap_or_default(), req.members.unwrap_or_default()).await?)?,
+            "groupUpdate" => serde_json::to_value(n.update_group(req.id.context("id")?, req.name, req.members).await?)?,
+            "groupLeave" => serde_json::to_value(n.leave_group(req.id.context("id")?).await?)?,
             "read" => serde_json::to_value(n.mark_read(req.peer.context("peer")?).await?)?,
             "delete" => {
                 n.delete_message(req.id.context("id")?, req.all.unwrap_or(false)).await?;
