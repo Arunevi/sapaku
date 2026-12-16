@@ -26,6 +26,25 @@ pub struct ChatMessage {
     pub read: bool,
     /// Removed for everyone by its sender; `text` is then empty.
     pub deleted: bool,
+    /// The group this message belongs to (`room` is then `Group`, `peer` the sender).
+    pub group: Option<Uuid>,
+}
+
+/// A group chat as this device knows it. Every member keeps their own copy; changes travel
+/// as a full snapshot with a newer `rev`.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    /// Who made the group: the only one who can remove other members.
+    pub admin: Uuid,
+    /// Everyone in the group, me included (unless I left).
+    pub members: Vec<Uuid>,
+    /// Time of the last change (ms); a snapshot only replaces an older one.
+    pub rev: i64,
+    /// I am no longer a member (left or removed). The history stays.
+    pub left: bool,
 }
 
 /// Local-only settings for one chat: nickname, star and mute. `key` is the contact's id,
@@ -47,6 +66,7 @@ fn room_str(r: Room) -> &'static str {
     match r {
         Room::Direct => "direct",
         Room::Public => "public",
+        Room::Group => "group",
     }
 }
 
@@ -87,14 +107,38 @@ impl Store {
                  ALTER TABLE messages ADD COLUMN del_pending INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
+        // v0.1.12: group chats.
+        if db.prepare("SELECT grp FROM messages LIMIT 0").is_err() {
+            db.execute_batch(
+                "ALTER TABLE messages ADD COLUMN grp TEXT;
+                 CREATE INDEX IF NOT EXISTS messages_grp ON messages(grp, ts);",
+            )?;
+        }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS groups(
+               id TEXT PRIMARY KEY, name TEXT NOT NULL, admin TEXT NOT NULL, members TEXT NOT NULL,
+               rev INTEGER NOT NULL, left_group INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS group_outbox(
+               msg_id TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(msg_id, member));",
+        )?;
         Ok(Self { db })
     }
 
     /// Returns false when the message was already stored (sent again after a reconnect).
     pub fn insert(&self, m: &ChatMessage) -> Result<bool> {
         let n = self.db.execute(
-            "INSERT OR IGNORE INTO messages(id, peer, room, mine, text, ts, delivered, reply_to) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![m.id.to_string(), m.peer.to_string(), room_str(m.room), m.mine, m.text, m.ts, m.delivered, m.reply_to.map(|r| r.to_string())],
+            "INSERT OR IGNORE INTO messages(id, peer, room, mine, text, ts, delivered, reply_to, grp) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                m.id.to_string(),
+                m.peer.to_string(),
+                room_str(m.room),
+                m.mine,
+                m.text,
+                m.ts,
+                m.delivered,
+                m.reply_to.map(|r| r.to_string()),
+                m.group.map(|g| g.to_string())
+            ],
         )?;
         Ok(n > 0)
     }
@@ -232,6 +276,64 @@ impl Store {
         Ok(out)
     }
 
+    /// Latest `limit` messages of a group, oldest first.
+    pub fn group_history(&self, group: Uuid, limit: usize) -> Result<Vec<ChatMessage>> {
+        let mut out = self.select("room='group' AND grp=?1 ORDER BY ts DESC LIMIT ?2", params![group.to_string(), limit as i64])?;
+        out.reverse();
+        Ok(out)
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        let mut st = self.db.prepare("SELECT id, name, admin, members, rev, left_group FROM groups ORDER BY name")?;
+        let rows = st.query_map([], row_group)?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn group(&self, id: Uuid) -> Result<Option<Group>> {
+        Ok(self
+            .db
+            .query_row("SELECT id, name, admin, members, rev, left_group FROM groups WHERE id=?1", params![id.to_string()], row_group)
+            .optional()?)
+    }
+
+    pub fn save_group(&self, g: &Group) -> Result<()> {
+        let members = g.members.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(",");
+        self.db.execute(
+            "INSERT INTO groups(id, name, admin, members, rev, left_group) VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, admin=excluded.admin, members=excluded.members,
+               rev=excluded.rev, left_group=excluded.left_group",
+            params![g.id.to_string(), g.name, g.admin.to_string(), members, g.rev, g.left],
+        )?;
+        Ok(())
+    }
+
+    /// Remember that `members` still have to get my group message `msg_id`.
+    pub fn group_outbox_add(&self, msg_id: Uuid, members: &[Uuid]) -> Result<()> {
+        for m in members {
+            self.db.execute(
+                "INSERT OR IGNORE INTO group_outbox(msg_id, member) VALUES (?1,?2)",
+                params![msg_id.to_string(), m.to_string()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `member` confirmed `msg_id`. Returns true when that row existed (a group message).
+    pub fn group_outbox_done(&self, msg_id: Uuid, member: Uuid) -> Result<bool> {
+        Ok(self.db.execute(
+            "DELETE FROM group_outbox WHERE msg_id=?1 AND member=?2",
+            params![msg_id.to_string(), member.to_string()],
+        )? > 0)
+    }
+
+    /// My group messages that `member` has not confirmed yet, oldest first.
+    pub fn group_outbox_for(&self, member: Uuid) -> Result<Vec<ChatMessage>> {
+        self.select(
+            "deleted=0 AND id IN (SELECT msg_id FROM group_outbox WHERE member=?1) ORDER BY ts LIMIT 500",
+            params![member.to_string()],
+        )
+    }
+
     pub fn remember_addr(&self, id: Uuid, addr: std::net::SocketAddr) -> Result<()> {
         self.db.execute("UPDATE peers SET addr=?2 WHERE id=?1", params![id.to_string(), addr.to_string()])?;
         Ok(())
@@ -262,7 +364,7 @@ impl Store {
     }
 }
 
-const COLS: &str = "id, peer, room, mine, text, ts, delivered, reply_to, read, deleted";
+const COLS: &str = "id, peer, room, mine, text, ts, delivered, reply_to, read, deleted, grp";
 
 fn row_message(r: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
     let id: String = r.get(0)?;
@@ -272,7 +374,11 @@ fn row_message(r: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
     Ok(ChatMessage {
         id: id.parse().unwrap_or_default(),
         peer: peer.parse().unwrap_or_default(),
-        room: if room == "public" { Room::Public } else { Room::Direct },
+        room: match room.as_str() {
+            "public" => Room::Public,
+            "group" => Room::Group,
+            _ => Room::Direct,
+        },
         mine: r.get(3)?,
         text: r.get(4)?,
         ts: r.get(5)?,
@@ -280,6 +386,21 @@ fn row_message(r: &rusqlite::Row) -> rusqlite::Result<ChatMessage> {
         reply_to: reply.and_then(|s| s.parse().ok()),
         read: r.get(8)?,
         deleted: r.get(9)?,
+        group: r.get::<_, Option<String>>(10)?.and_then(|s| s.parse().ok()),
+    })
+}
+
+fn row_group(r: &rusqlite::Row) -> rusqlite::Result<Group> {
+    let id: String = r.get(0)?;
+    let admin: String = r.get(2)?;
+    let members: String = r.get(3)?;
+    Ok(Group {
+        id: id.parse().unwrap_or_default(),
+        name: r.get(1)?,
+        admin: admin.parse().unwrap_or_default(),
+        members: members.split(',').filter_map(|m| m.parse().ok()).collect(),
+        rev: r.get(4)?,
+        left: r.get(5)?,
     })
 }
 
@@ -356,6 +477,30 @@ mod tests {
         assert!(s.search("siap", 10).unwrap().is_empty());
         assert!(s.remove(theirs.id).unwrap());
         assert_eq!(s.history(Some(p), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn groups_and_outbox() {
+        let s = Store::in_memory().unwrap();
+        let (me, a, b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let g = Group { id: Uuid::new_v4(), name: "Tim Gudang".into(), admin: me, members: vec![me, a, b], rev: 5, left: false };
+        s.save_group(&g).unwrap();
+        assert_eq!(s.group(g.id).unwrap(), Some(g.clone()));
+        let m = ChatMessage { id: Uuid::new_v4(), peer: me, room: Room::Group, mine: true, text: "halo tim".into(), ts: 1, group: Some(g.id), ..Default::default() };
+        s.insert(&m).unwrap();
+        // Group messages stay out of the public room and direct chats.
+        assert!(s.history(None, 10).unwrap().is_empty());
+        assert!(s.history(Some(me), 10).unwrap().is_empty());
+        assert_eq!(s.group_history(g.id, 10).unwrap(), vec![m.clone()]);
+        s.group_outbox_add(m.id, &[a, b]).unwrap();
+        assert_eq!(s.group_outbox_for(a).unwrap(), vec![m.clone()]);
+        assert!(s.group_outbox_done(m.id, a).unwrap());
+        assert!(!s.group_outbox_done(m.id, a).unwrap());
+        assert!(s.group_outbox_for(a).unwrap().is_empty());
+        assert_eq!(s.group_outbox_for(b).unwrap().len(), 1);
+        assert_eq!(s.search("TIM", 10).unwrap()[0].group, Some(g.id));
+        s.save_group(&Group { left: true, rev: 6, ..g.clone() }).unwrap();
+        assert!(s.groups().unwrap()[0].left);
     }
 
 }
