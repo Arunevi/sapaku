@@ -1,0 +1,27 @@
+[package]
+name = "sapaku_discover_admin"
+version = "0.1.0"
+edition = "2024"
+description = "Halaman admin + API discover.json untuk menu Aplikasi lain di Sapaku"
+publish = false
+
+# Berdiri sendiri (bukan anggota workspace aplikasi) supaya build Docker kecil dan cepat.
+[workspace]
+
+[dependencies]
+axum = { version = "0.8.9", features = ["multipart"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "fs"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+http-body-util = "0.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
