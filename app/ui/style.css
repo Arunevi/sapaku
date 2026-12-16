@@ -239,3 +239,24 @@ body.mobile.m-open .pane{display:flex;position:fixed;inset:0;z-index:15;animatio
 .welcome .field input{width:100%}
 .welcome #wGo{min-width:120px}
 .linkbtn{border:0;background:none;padding:0;color:#DC2626;font:inherit;font-weight:700;cursor:pointer}
+
+/* chat menu (nickname, star, mute), contact marks, sound switch, background choice */
+.menu.cmenu{position:fixed;left:auto;bottom:auto;z-index:30;min-width:220px}
+.menu.cmenu button{color:var(--tx);font-size:13.5px}.menu.cmenu svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:2}
+.menu-note{font-size:11px;color:var(--tx3);padding:6px 12px 4px}
+.mk{display:inline-flex;align-items:center;color:var(--tx3);flex:none;margin-left:4px;vertical-align:middle}.mk svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2.2}
+.mk.star{color:#F59E0B}.mk.star svg{fill:#F59E0B;stroke:#F59E0B}
+.ci .r1 .nm{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.badge.muted{background:var(--line);color:var(--tx2)}
+.swl{display:flex;align-items:center;cursor:pointer;flex:none}
+.swl input{position:absolute;opacity:0;width:0;height:0}
+.swl input:checked+.tg{background:var(--btn)}.swl input:checked+.tg::after{transform:translateX(18px)}
+.swl input:focus-visible+.tg{outline:2px solid var(--acc);outline-offset:2px}
+.bgopts{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.bgopt{display:block;width:100%;text-align:left;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);color:var(--tx);cursor:pointer;font:inherit}
+.bgopt:hover{border-color:var(--acc)}.bgopt:disabled{opacity:.6;cursor:default}
+.bgopt b{display:block;font-size:14.5px;margin-bottom:4px}
+.bgopt .cs{display:block;line-height:1.45}
+.bgopt ul{margin:6px 0 0 18px;padding:0;font-size:12.5px;color:var(--tx2);line-height:1.5}
+.bgnote{font-size:12px;color:var(--tx3);margin-top:10px}
+.mobile .updbox.tall{max-height:calc(100% - 24px);overflow:auto}

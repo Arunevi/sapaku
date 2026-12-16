@@ -214,3 +214,25 @@ async fn call_signals_pass_both_ways() {
     // nothing about calls lands in chat history
     assert!(a.history(Some(bid), 10).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn message_waits_until_contact_is_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let aid = a.profile().id;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    b.stop().await;
+    drop(b);
+    wait_for(&mut arx, |e| matches!(e, Event::Peer(p) if p.id == bid && !p.online).then_some(())).await;
+    // Budi is away: sending still works and the message waits.
+    let sent = a.send_direct(bid, "nanti dibaca ya".into()).await.unwrap();
+    assert!(!sent.delivered);
+    // Budi opens the app again: it reconnects by itself and the message arrives once.
+    let (_b2, mut b2rx) = node(tmp.path(), "budi").await;
+    let got = wait_for(&mut b2rx, |e| match e { Event::Message(m) => Some(m.clone()), _ => None }).await;
+    assert_eq!((got.id, got.text.as_str()), (sent.id, "nanti dibaca ya"));
+    wait_for(&mut arx, |e| matches!(e, Event::Delivered { msg_id } if *msg_id == sent.id).then_some(())).await;
+    assert!(a.history(Some(bid), 10).unwrap()[0].delivered);
+}

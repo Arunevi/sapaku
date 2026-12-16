@@ -21,6 +21,17 @@ pub struct ChatMessage {
     pub delivered: bool,
 }
 
+/// Local-only settings for one chat: nickname, star and mute. `key` is the contact's id,
+/// or "public" for the public room. Never sent to anyone.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactPref {
+    pub key: String,
+    pub nick: Option<String>,
+    pub star: bool,
+    pub mute: bool,
+}
+
 pub struct Store {
     db: Connection,
 }
@@ -55,14 +66,65 @@ impl Store {
         if !has_addr {
             db.execute_batch("ALTER TABLE peers ADD COLUMN addr TEXT")?;
         }
+        // v0.1.9: nickname, star and mute per chat (only on this device).
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS contact_prefs(
+               key TEXT PRIMARY KEY, nick TEXT, star INTEGER NOT NULL DEFAULT 0, mute INTEGER NOT NULL DEFAULT 0);",
+        )?;
         Ok(Self { db })
     }
 
-    pub fn insert(&self, m: &ChatMessage) -> Result<()> {
-        self.db.execute(
+    /// Returns false when the message was already stored (sent again after a reconnect).
+    pub fn insert(&self, m: &ChatMessage) -> Result<bool> {
+        let n = self.db.execute(
             "INSERT OR IGNORE INTO messages(id, peer, room, mine, text, ts, delivered) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![m.id.to_string(), m.peer.to_string(), room_str(m.room), m.mine, m.text, m.ts, m.delivered],
         )?;
+        Ok(n > 0)
+    }
+
+    /// My direct messages to `peer` that have not been confirmed yet, oldest first.
+    pub fn undelivered_to(&self, peer: Uuid) -> Result<Vec<ChatMessage>> {
+        let mut st = self.db.prepare(
+            "SELECT id, text, ts FROM messages WHERE room='direct' AND mine=1 AND delivered=0 AND peer=?1 ORDER BY ts LIMIT 500",
+        )?;
+        let rows = st.query_map(params![peer.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|(id, text, ts)| {
+                Some(ChatMessage { id: id.parse().ok()?, peer, room: Room::Direct, mine: true, text, ts, delivered: false })
+            })
+            .collect())
+    }
+
+    pub fn prefs(&self) -> Result<Vec<ContactPref>> {
+        let mut st = self.db.prepare("SELECT key, nick, star, mute FROM contact_prefs")?;
+        let rows = st.query_map([], |r| Ok(ContactPref { key: r.get(0)?, nick: r.get(1)?, star: r.get(2)?, mute: r.get(3)? }))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn pref(&self, key: &str) -> Result<ContactPref> {
+        Ok(self
+            .db
+            .query_row("SELECT key, nick, star, mute FROM contact_prefs WHERE key=?1", params![key], |r| {
+                Ok(ContactPref { key: r.get(0)?, nick: r.get(1)?, star: r.get(2)?, mute: r.get(3)? })
+            })
+            .optional()?
+            .unwrap_or_else(|| ContactPref { key: key.to_string(), ..Default::default() }))
+    }
+
+    pub fn set_pref(&self, p: &ContactPref) -> Result<()> {
+        if p.nick.is_none() && !p.star && !p.mute {
+            self.db.execute("DELETE FROM contact_prefs WHERE key=?1", params![p.key])?;
+        } else {
+            self.db.execute(
+                "INSERT INTO contact_prefs(key, nick, star, mute) VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(key) DO UPDATE SET nick=excluded.nick, star=excluded.star, mute=excluded.mute",
+                params![p.key, p.nick, p.star, p.mute],
+            )?;
+        }
         Ok(())
     }
 
@@ -154,5 +216,25 @@ mod tests {
         assert_eq!(s.remember_key(p, "a", &[2; 32]).unwrap(), Some(vec![1; 32]));
         s.remember_addr(p, "10.0.0.5:47701".parse().unwrap()).unwrap();
         assert_eq!(s.known_addrs().unwrap(), vec![(p, "a".to_string(), "10.0.0.5:47701".parse().unwrap())]);
+    }
+
+    #[test]
+    fn outbox_and_prefs() {
+        let s = Store::in_memory().unwrap();
+        let p = Uuid::new_v4();
+        let m = ChatMessage { id: Uuid::new_v4(), peer: p, room: Room::Direct, mine: true, text: "x".into(), ts: 1, delivered: false };
+        assert!(s.insert(&m).unwrap());
+        assert!(!s.insert(&m).unwrap());
+        assert_eq!(s.undelivered_to(p).unwrap(), vec![m.clone()]);
+        s.mark_delivered(m.id).unwrap();
+        assert!(s.undelivered_to(p).unwrap().is_empty());
+
+        assert_eq!(s.pref("public").unwrap(), ContactPref { key: "public".into(), ..Default::default() });
+        let pr = ContactPref { key: p.to_string(), nick: Some("Mas Budi".into()), star: true, mute: false };
+        s.set_pref(&pr).unwrap();
+        assert_eq!(s.pref(&p.to_string()).unwrap(), pr);
+        assert_eq!(s.prefs().unwrap(), vec![pr.clone()]);
+        s.set_pref(&ContactPref { key: p.to_string(), ..Default::default() }).unwrap();
+        assert!(s.prefs().unwrap().is_empty());
     }
 }

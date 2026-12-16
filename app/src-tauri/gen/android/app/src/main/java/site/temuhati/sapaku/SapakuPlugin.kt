@@ -6,7 +6,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.webkit.MimeTypeMap
+import android.webkit.WebView
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import app.tauri.annotation.Command
@@ -41,8 +45,123 @@ class ThemeArgs {
   var dark: Boolean = false
 }
 
+@InvokeArg
+class NotifyArgs {
+  lateinit var key: String
+  var title: String = ""
+  var body: String = ""
+  var call: Boolean = false
+}
+
+@InvokeArg
+class KeyArgs {
+  lateinit var key: String
+}
+
+@InvokeArg
+class ModeArgs {
+  lateinit var mode: String
+}
+
+@InvokeArg
+class SoundArgs {
+  var on: Boolean = true
+}
+
 @TauriPlugin
 class SapakuPlugin(private val activity: Activity) : Plugin(activity) {
+  private val ctx get() = activity.applicationContext
+
+  // Pilihan "jalan terus di latar belakang" berlaku lagi setiap aplikasi dibuka.
+  override fun load(webView: WebView) {
+    super.load(webView)
+    Notif.ensureChannels(ctx)
+    if (Notif.prefs(ctx).getString("bg_mode", "") == "always") startService()
+  }
+
+  private fun startService() {
+    try {
+      ContextCompat.startForegroundService(activity, Intent(activity, SapakuService::class.java))
+    } catch (_: Exception) {
+      // Android menolak memulai layanan saat aplikasi tidak di layar; dicoba lagi saat dibuka.
+    }
+  }
+
+  private fun batteryFree(): Boolean {
+    if (Build.VERSION.SDK_INT < 23) return true
+    val pm = activity.getSystemService(PowerManager::class.java) ?: return true
+    return pm.isIgnoringBatteryOptimizations(activity.packageName)
+  }
+
+  // "" = belum memilih, "always" = jalan terus di latar belakang, "open" = hanya saat dibuka.
+  @Command
+  fun getBgMode(invoke: Invoke) {
+    val ret = JSObject()
+    ret.put("mode", Notif.prefs(ctx).getString("bg_mode", "") ?: "")
+    ret.put("batteryFree", batteryFree())
+    ret.put("sound", Notif.prefs(ctx).getBoolean("sound", true))
+    invoke.resolve(ret)
+  }
+
+  @Command
+  fun setBgMode(invoke: Invoke) {
+    val args = invoke.parseArgs(ModeArgs::class.java)
+    if (args.mode != "always" && args.mode != "open") {
+      invoke.reject("pilihan tidak dikenal")
+      return
+    }
+    Notif.prefs(ctx).edit().putString("bg_mode", args.mode).apply()
+    if (args.mode == "always") {
+      startService()
+      // Minta agar penghemat baterai tidak menghentikan Sapaku (pengguna memilih di jendela sistem).
+      if (!batteryFree()) {
+        try {
+          val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.packageName))
+          activity.startActivity(i)
+        } catch (_: Exception) {
+          try { activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+        }
+      }
+    } else {
+      activity.stopService(Intent(activity, SapakuService::class.java))
+    }
+    invoke.resolve()
+  }
+
+  @Command
+  fun setSound(invoke: Invoke) {
+    val args = invoke.parseArgs(SoundArgs::class.java)
+    Notif.prefs(ctx).edit().putBoolean("sound", args.on).apply()
+    invoke.resolve()
+  }
+
+  @Command
+  fun notify(invoke: Invoke) {
+    val a = invoke.parseArgs(NotifyArgs::class.java)
+    Notif.show(ctx, a.key, a.title, a.body, a.call)
+    invoke.resolve()
+  }
+
+  @Command
+  fun clearNotif(invoke: Invoke) {
+    Notif.clear(ctx, invoke.parseArgs(KeyArgs::class.java).key)
+    invoke.resolve()
+  }
+
+  @Command
+  fun clearCall(invoke: Invoke) {
+    Notif.clearCall(ctx, invoke.parseArgs(KeyArgs::class.java).key)
+    invoke.resolve()
+  }
+
+  // Chat yang dibuka lewat ketukan notifikasi (sekali diambil, lalu kosong).
+  @Command
+  fun takeOpenChat(invoke: Invoke) {
+    val ret = JSObject()
+    ret.put("key", MainActivity.pendingChat ?: "")
+    MainActivity.pendingChat = null
+    invoke.resolve(ret)
+  }
   @Command
   fun deviceName(invoke: Invoke) {
     val maker = Build.MANUFACTURER ?: ""

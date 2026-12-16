@@ -7,4 +7,4 @@ pub mod store;
 
 pub use node::{Direction, Event, MAX_PHOTO_BYTES, MAX_SIGNAL_BYTES, Node, NodeOptions, PeerView, Profile, TransferState, TransferView};
 pub use proto::{Room, Status};
-pub use store::ChatMessage;
+pub use store::{ChatMessage, ContactPref};
