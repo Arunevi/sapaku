@@ -882,16 +882,57 @@ function setView(v) {
   $('#transfersView').hidden = v !== 'transfers';
   $('#settingsView').hidden = v !== 'settings';
   $('#phoneView').hidden = v !== 'phone';
+  $('#discoverView').hidden = v !== 'discover';
   clearInterval(S.phoneTimer);
   if (v === 'phone') { renderPhone(); S.phoneTimer = setInterval(() => renderPhone(true), 2000); }
   if (v === 'transfers') renderTransfers();
   if (v === 'settings') renderSettings();
+  if (v === 'discover') renderDiscover();
   renderContacts();
 }
 document.querySelectorAll('.nav').forEach((b) => (b.onclick = () => {
   if (MOBILE) { if (b.dataset.view === 'chat') mHome(); else setView(b.dataset.view); return; }
   b.dataset.view === 'chat' ? openChat(S.active) : setView(b.dataset.view);
 }));
+
+// ---------- Aplikasi lain (Discover) ----------
+// Daftar diambil dari server (discover.json) HANYA saat menu ini dibuka. Tidak ada yang
+// dibuka otomatis: tautan dibuka di browser hanya saat pengguna menekan "Buka".
+const DISCOVER_LEAD = 'Aplikasi lain dari pembuat Sapaku. Tautan dibuka di browser saat kamu menekan Buka.';
+const DISCOVER_URL = 'https://sapaku.temuhati.site/discover.json';
+let discoverSeq = 0;
+async function renderDiscover() {
+  const box = $('#discoverView');
+  const seq = ++discoverSeq;
+  box.innerHTML = `<h2 data-drag>Aplikasi lain</h2><p class="lead">${DISCOVER_LEAD}</p><div class="dstate"><svg class="spin" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9"/></svg>Memuat daftar…</div>`;
+  let d;
+  try {
+    const r = await fetch(DISCOVER_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    d = await r.json();
+  } catch (e) { d = { error: String(e) }; }
+  if (seq !== discoverSeq || S.view !== 'discover') return;
+  const apps = (d && Array.isArray(d.apps) ? d.apps : []).filter((a) => a && a.name && /^https:\/\//i.test(a.url || ''));
+  const title = (d && d.title) || 'Aplikasi lain';
+  let body;
+  if (d && d.error && !apps.length) body = `<div class="dstate">Tidak bisa memuat daftar. Periksa koneksi internet lalu coba lagi.<button class="pb sec" id="dRetry">Coba lagi</button></div>`;
+  else if (!apps.length) body = `<div class="dstate">Belum ada aplikasi untuk ditampilkan.</div>`;
+  else body = `<div class="dgrid">${apps.map((a, i) => {
+    let host = ''; try { host = new URL(a.url).host; } catch (_) { /* dilewati */ }
+    let src = ''; try { src = a.logo ? new URL(a.logo, DISCOVER_URL).href : ''; } catch (_) { /* tanpa logo */ }
+    const letter = `<span class="dlogo">${esc((a.name.trim()[0] || '?').toUpperCase())}</span>`;
+    const logo = /^https:\/\//.test(src) ? `<img class="dlogo" src="${esc(src)}" alt="" data-dl="${esc((a.name.trim()[0] || '?').toUpperCase())}">` : letter;
+    return `<div class="dcard" style="animation-delay:${i * 0.05}s">${logo}<div class="dmeta"><span class="dname">${esc(a.name)}</span>${a.description ? `<span class="ddesc">${esc(a.description)}</span>` : ''}<span class="dhost">${esc(host)}</span></div><button class="pb pri" data-durl="${i}">Buka</button></div>`;
+  }).join('')}</div><p class="dfoot">Daftar ini diambil dari sapaku.temuhati.site saat menu dibuka.</p>`;
+  box.innerHTML = `<h2 data-drag>${esc(title)}</h2><p class="lead">${DISCOVER_LEAD}</p>${body}`;
+  const r = $('#dRetry'); if (r) r.onclick = renderDiscover;
+  // logo gagal dimuat: ganti dengan huruf pertama nama
+  box.querySelectorAll('img.dlogo').forEach((im) => (im.onerror = () => { const s = document.createElement('span'); s.className = 'dlogo'; s.textContent = im.dataset.dl; im.replaceWith(s); }));
+  box.querySelectorAll('[data-durl]').forEach((b) => (b.onclick = () => {
+    const url = apps[+b.dataset.durl].url;
+    T.opener.openUrl(url).catch(err);
+  }));
+}
 
 function renderTransfers() {
   const list = [...S.transfers.values()].sort((a, b) => b.ts - a.ts);

@@ -411,10 +411,45 @@ document.querySelectorAll('.tab').forEach((b) => (b.onclick = () => setTab(b.dat
 function setTab(t) {
   S.tab = t;
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
-  for (const x of ['Chats', 'Files', 'Me']) $('#tab' + x).hidden = x !== t;
+  for (const x of ['Chats', 'Files', 'Discover', 'Me']) $('#tab' + x).hidden = x !== t;
   if (t === 'Files') renderFiles();
   if (t === 'Me') renderMe();
+  if (t === 'Discover') renderDiscover();
   renderDots();
+}
+
+// ---------- Aplikasi lain (Discover) ----------
+// Daftar diambil dari server update HANYA saat tab ini dibuka. Tidak ada yang dibuka
+// otomatis: tautan terbuka di tab browser baru hanya saat pengguna mengetuk "Buka".
+const DISCOVER_URL = 'https://sapaku.temuhati.site/discover.json';
+let discoverSeq = 0;
+async function renderDiscover() {
+  const box = $('#discoverList');
+  const seq = ++discoverSeq;
+  box.innerHTML = '<div class="dstate"><span class="spin"></span>Memuat daftar…</div>';
+  let d;
+  try {
+    const r = await fetch(DISCOVER_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    d = await r.json();
+  } catch (e) { d = { error: String(e) }; }
+  if (seq !== discoverSeq || S.tab !== 'Discover') return;
+  const apps = (d && Array.isArray(d.apps) ? d.apps : []).filter((a) => a && a.name && /^https:\/\//i.test(a.url || ''));
+  $('#discoverTitle').textContent = (d && d.title) || 'Aplikasi lain';
+  if (d && d.error && !apps.length) {
+    box.innerHTML = '<div class="empty">Tidak bisa memuat daftar. Periksa koneksi internet lalu coba lagi.<br><br><button class="btn ghost" id="dRetry" style="height:44px;font-size:15px">Coba lagi</button></div>';
+    $('#dRetry').onclick = renderDiscover;
+    return;
+  }
+  if (!apps.length) { box.innerHTML = '<div class="empty">Belum ada aplikasi untuk ditampilkan.</div>'; return; }
+  box.innerHTML = apps.map((a, i) => {
+    let host = ''; try { host = new URL(a.url).host; } catch (_) { /* dilewati */ }
+    let src = ''; try { src = a.logo ? new URL(a.logo, DISCOVER_URL).href : ''; } catch (_) { /* tanpa logo */ }
+    const ch = esc((a.name.trim()[0] || '?').toUpperCase());
+    const logo = /^https:\/\//.test(src) ? `<img class="dlogo" src="${esc(src)}" alt="" data-dl="${ch}">` : `<span class="dlogo">${ch}</span>`;
+    return `<div class="dcard up" style="animation-delay:${i * 0.05}s">${logo}<div class="dmeta"><span class="dname">${esc(a.name)}</span>${a.description ? `<span class="ddesc">${esc(a.description)}</span>` : ''}<span class="dhost">${esc(host)}</span></div><a class="dopen" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Buka</a></div>`;
+  }).join('') + '<p class="dfoot">Daftar ini diambil dari sapaku.temuhati.site saat menu dibuka.</p>';
+  box.querySelectorAll('img.dlogo').forEach((im) => (im.onerror = () => { const s = document.createElement('span'); s.className = 'dlogo'; s.textContent = im.dataset.dl; im.replaceWith(s); }));
 }
 
 // ---------- chat ----------
