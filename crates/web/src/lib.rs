@@ -914,6 +914,10 @@ async fn api_ws(State(h): State<WebHost>, headers: HeaderMap, ws: WebSocketUpgra
 struct Req {
     #[serde(default)]
     re: Option<u64>,
+    #[serde(default, rename = "replyTo")]
+    reply_to: Option<Uuid>,
+    #[serde(default)]
+    all: Option<bool>,
     op: String,
     #[serde(default)]
     peer: Option<Uuid>,
@@ -1001,10 +1005,17 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
                     bail!("pesan kosong");
                 }
                 match req.peer {
-                    Some(p) => serde_json::to_value(n.send_direct(p, text).await?)?,
-                    None => serde_json::to_value(n.send_public(text).await?.0)?,
+                    Some(p) => serde_json::to_value(n.send_direct_reply(p, text, req.reply_to).await?)?,
+                    None => serde_json::to_value(n.send_public_reply(text, req.reply_to).await?.0)?,
                 }
             }
+            "read" => serde_json::to_value(n.mark_read(req.peer.context("peer")?).await?)?,
+            "delete" => {
+                n.delete_message(req.id.context("id")?, req.all.unwrap_or(false)).await?;
+                serde_json::Value::Null
+            }
+            "search" => serde_json::to_value(n.search(&req.text.unwrap_or_default())?)?,
+            "message" => serde_json::to_value(n.message(req.id.context("id")?)?)?,
             "typing" => {
                 n.send_typing(req.peer, req.typing.unwrap_or(false)).await;
                 serde_json::Value::Null

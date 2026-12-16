@@ -185,13 +185,37 @@ fn history(s: tauri::State<'_, AppState>, peer: Option<String>, limit: Option<us
 }
 
 #[tauri::command]
-async fn send_direct(s: tauri::State<'_, AppState>, peer: String, text: String) -> R<ChatMessage> {
-    s.node.send_direct(parse_id(&peer)?, text).await.map_err(|e| format!("{e:#}"))
+async fn send_direct(s: tauri::State<'_, AppState>, peer: String, text: String, reply_to: Option<String>) -> R<ChatMessage> {
+    let reply_to = reply_to.as_deref().map(parse_id).transpose()?;
+    s.node.send_direct_reply(parse_id(&peer)?, text, reply_to).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-async fn send_public(s: tauri::State<'_, AppState>, text: String) -> R<ChatMessage> {
-    s.node.send_public(text).await.map(|(m, _)| m).map_err(|e| format!("{e:#}"))
+async fn send_public(s: tauri::State<'_, AppState>, text: String, reply_to: Option<String>) -> R<ChatMessage> {
+    let reply_to = reply_to.as_deref().map(parse_id).transpose()?;
+    s.node.send_public_reply(text, reply_to).await.map(|(m, _)| m).map_err(|e| format!("{e:#}"))
+}
+
+/// The direct chat with `peer` is on screen: tell them it was read.
+#[tauri::command]
+async fn mark_read(s: tauri::State<'_, AppState>, peer: String) -> R<usize> {
+    s.node.mark_read(parse_id(&peer)?).await.map_err(|e| format!("{e:#}"))
+}
+
+/// `all`: remove my message for everyone; otherwise only from this device.
+#[tauri::command]
+async fn delete_message(s: tauri::State<'_, AppState>, id: String, all: bool) -> R<()> {
+    s.node.delete_message(parse_id(&id)?, all).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn search_messages(s: tauri::State<'_, AppState>, q: String) -> R<Vec<ChatMessage>> {
+    s.node.search(&q).map_err(err)
+}
+
+#[tauri::command]
+fn get_message(s: tauri::State<'_, AppState>, id: String) -> R<Option<ChatMessage>> {
+    s.node.message(parse_id(&id)?).map_err(err)
 }
 
 #[tauri::command]
@@ -461,6 +485,10 @@ pub fn run() {
             history,
             send_direct,
             send_public,
+            mark_read,
+            delete_message,
+            search_messages,
+            get_message,
             send_typing,
             send_signal,
             connect_ip,

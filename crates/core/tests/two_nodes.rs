@@ -236,3 +236,45 @@ async fn message_waits_until_contact_is_back() {
     wait_for(&mut arx, |e| matches!(e, Event::Delivered { msg_id } if *msg_id == sent.id).then_some(())).await;
     assert!(a.history(Some(bid), 10).unwrap()[0].delivered);
 }
+
+#[tokio::test]
+async fn reply_read_and_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, mut arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let aid = a.profile().id;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // Caps exchanged
+
+    let q = b.send_direct(aid, "jadi rapat jam 3?".into()).await.unwrap();
+    wait_for(&mut arx, |e| matches!(e, Event::Message(m) if m.id == q.id).then_some(())).await;
+    // Andi answers it: Budi sees which message it answers.
+    let r = a.send_direct_reply(bid, "jadi".into(), Some(q.id)).await.unwrap();
+    let got = wait_for(&mut brx, |e| match e { Event::Message(m) if m.id == r.id => Some(m.clone()), _ => None }).await;
+    assert_eq!(got.reply_to, Some(q.id));
+
+    // Budi opens the chat: Andi sees "dibaca".
+    assert_eq!(b.mark_read(aid).await.unwrap(), 1);
+    let ids = wait_for(&mut arx, |e| match e { Event::Read { peer, msg_ids } if *peer == bid => Some(msg_ids.clone()), _ => None }).await;
+    assert_eq!(ids, vec![r.id]);
+    assert!(a.message(r.id).unwrap().unwrap().read);
+    assert_eq!(b.mark_read(aid).await.unwrap(), 0);
+
+    // Andi removes his reply for everyone; Budi can't remove Andi's message for everyone.
+    assert!(b.delete_message(r.id, true).await.is_err());
+    a.delete_message(r.id, true).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Deleted { msg_id } if *msg_id == r.id).then_some(())).await;
+    let gone = b.message(r.id).unwrap().unwrap();
+    assert!(gone.deleted && gone.text.is_empty());
+
+    // Public room reply and search.
+    let (p, _) = a.send_public_reply("catatan rapat di meja".into(), Some(q.id)).await.unwrap();
+    let got = wait_for(&mut brx, |e| match e { Event::Message(m) if m.id == p.id => Some(m.clone()), _ => None }).await;
+    assert_eq!(got.reply_to, Some(q.id));
+    assert_eq!(b.search("CATATAN").unwrap().len(), 1);
+    // Removing only on this device leaves the other side alone.
+    b.delete_message(p.id, false).await.unwrap();
+    assert!(b.message(p.id).unwrap().is_none());
+    assert!(a.message(p.id).unwrap().is_some());
+}

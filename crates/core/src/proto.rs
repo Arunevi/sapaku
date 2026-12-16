@@ -22,10 +22,11 @@ pub enum Status {
     Away,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Room {
     /// One-to-one chat with the peer on the other end of the connection.
+    #[default]
     Direct,
     /// The shared room everyone online receives.
     Public,
@@ -66,7 +67,19 @@ pub enum Wire {
     /// the UI. The audio and video themselves go straight between the two devices.
     /// Added last so older versions just ignore it as an unknown message.
     Signal { data: String },
+    /// What else this version understands (sent right after Hello). Older versions ignore it
+    /// and are treated as level 0: they only get plain `Chat`.
+    Caps { level: u16 },
+    /// A chat message that answers an earlier one. Only sent to peers with `Caps >= 1`.
+    Reply { msg_id: Uuid, ts: i64, text: String, room: Room, reply_to: Uuid },
+    /// The receiver opened the direct chat: these messages from the sender were read.
+    Read { msg_ids: Vec<Uuid> },
+    /// The sender removed one of their messages for everyone.
+    Delete { msg_id: Uuid },
 }
+
+/// Features this version adds on top of `PROTO_VERSION` (see [`Wire::Caps`]).
+pub const CAPS_LEVEL: u16 = 1;
 
 pub fn encode<T: Serialize>(v: &T) -> anyhow::Result<Vec<u8>> {
     Ok(postcard::to_stdvec(v)?)
