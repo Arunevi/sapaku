@@ -1049,6 +1049,7 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    ${MOBILE ? `<div class="box"><div class="meta"><span class="ct">Satu akun dengan komputer</span><span class="cs">Pindai QR dari komputer supaya chat HP dan komputer tersinkron.</span></div><button class="pb pri" id="fGoLink" type="button">Tautkan</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
@@ -1071,6 +1072,7 @@ function renderSettings() {
     const b = $('#fIpBtn'); b.disabled = true;
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
+  if ($('#fGoLink')) $('#fGoLink').onclick = () => setView('phone');
   $('#fExport').onclick = () => exportChats('all', false);
   $('#fImport').onclick = importChats;
   $('#fUpd').onclick = () => checkUpdate(true);
@@ -1220,12 +1222,12 @@ async function renderPhone(poll) {
   const keep = { code: $('#lkIn')?.value || '', host: $('#lkHost')?.value || '' };
   const shown = url.replace(/\?k=.*/, '');
   const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div>${g.connected ? '' : `<button class="pb sec" data-rj="${g.id}" data-name="${esc(g.name)}">Masuk lagi</button>`}<button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
-  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya (di aplikasi Sapaku Android: Pindai QR di menu ini)', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
+  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Android: Pindai QR di menu Sambungkan HP aplikasi Sapaku. iPhone/lainnya: buka Kamera, arahkan ke kode QR, ketuk tautannya', 'iPhone/lainnya: isi nama, lalu Masuk (Android langsung tertaut)'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
   $('#phoneView').innerHTML = `<div class="phone-wrap">
     <div class="phone-left">
       <div class="eyebrow">SAMBUNGKAN HP</div>
-      <h2 data-drag>Pakai Sapaku di iPhone, tanpa instal</h2>
-      <p class="lead">Arahkan kamera iPhone ke kode QR. Sapaku terbuka di Safari dan langsung bisa chat dan kirim file lewat komputer ini. Di HP lain tanpa aplikasi juga bisa.</p>
+      <h2 data-drag>Sambungkan HP Anda</h2>
+      <p class="lead">Satu kode QR untuk semua HP. <b>Android</b>: buka aplikasi Sapaku, menu Sambungkan HP, lalu Pindai QR. <b>iPhone atau HP tanpa aplikasi</b>: arahkan Kamera ke kode ini, Sapaku terbuka di browser dan chat lewat komputer ini. Dengan sakelar "satu akun" menyala, HP apa pun yang memindai jadi satu akun dengan komputer ini.</p>
       <div class="psteps">${steps}</div>
       <label class="toggle"><input type="checkbox" id="phoneAcct"${acct ? ' checked' : ''}><span class="tg"></span><span><b>Jadikan satu akun dengan komputer ini</b><span class="cs" style="display:block">HP yang memindai QR ikut memakai akun komputer ini: chat tersinkron dan orang lain melihat Anda sebagai satu kontak. Hati-hati: siapa pun yang memindai kode ini bisa membaca semua chat Anda. Kode sekali pakai. Matikan untuk HP tamu yang hanya menumpang chat.</span></span></label>
       <label class="toggle"><input type="checkbox" id="webOn"${st.enabled ? ' checked' : ''}><span class="tg"></span><span><b>Sapaku Web aktif</b><span class="cs" style="display:block">Matikan kalau tidak mau ada HP yang tersambung lewat komputer ini.</span></span></label>
