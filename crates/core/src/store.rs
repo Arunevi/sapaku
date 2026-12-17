@@ -183,6 +183,35 @@ impl Store {
         Ok(self.db.execute("DELETE FROM messages WHERE id=?1", params![id.to_string()])? > 0)
     }
 
+    /// Removes every direct message with these contacts from this device only.
+    pub fn clear_direct(&self, peers: &[Uuid]) -> Result<usize> {
+        let mut n = 0;
+        for p in peers {
+            let id = p.to_string();
+            self.db.execute("DELETE FROM fanout WHERE msg_id IN (SELECT id FROM messages WHERE room='direct' AND peer=?1)", params![id])?;
+            n += self.db.execute("DELETE FROM messages WHERE room='direct' AND peer=?1", params![id])?;
+        }
+        Ok(n)
+    }
+
+    /// Forgets a contact on this device: the chat with them, their key, address, nickname
+    /// and account link. They show up again only if they come back online.
+    pub fn forget_peer(&self, peer: Uuid) -> Result<()> {
+        self.clear_direct(&[peer])?;
+        let id = peer.to_string();
+        for q in [
+            "DELETE FROM peers WHERE id=?1",
+            "DELETE FROM contact_prefs WHERE key=?1",
+            "DELETE FROM contact_names WHERE id=?1",
+            "DELETE FROM peer_accounts WHERE peer=?1",
+            "DELETE FROM fanout WHERE target=?1",
+            "DELETE FROM sync_state WHERE peer=?1",
+        ] {
+            self.db.execute(q, params![id])?;
+        }
+        Ok(())
+    }
+
     /// Their direct messages that I have not confirmed as read yet.
     pub fn unread_from(&self, peer: Uuid) -> Result<Vec<Uuid>> {
         let mut st = self
@@ -482,6 +511,22 @@ fn row_group(r: &rusqlite::Row) -> rusqlite::Result<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clear_and_forget() {
+        let s = Store::in_memory().unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for (peer, text) in [(a, "x"), (a, "y"), (b, "z")] {
+            s.insert(&ChatMessage { id: Uuid::new_v4(), peer, room: Room::Direct, mine: true, text: text.into(), ts: 1, ..Default::default() }).unwrap();
+        }
+        s.remember_key(a, "A", &[1; 32]).unwrap();
+        assert_eq!(s.clear_direct(&[a]).unwrap(), 2);
+        assert!(s.history(Some(a), 10).unwrap().is_empty());
+        assert_eq!(s.history(Some(b), 10).unwrap().len(), 1);
+        s.forget_peer(a).unwrap();
+        assert!(s.remember_key(a, "A", &[2; 32]).unwrap().is_none(), "key forgotten");
+        assert_eq!(s.history(Some(b), 10).unwrap().len(), 1);
+    }
+
     #[test]
     fn history_and_keys() {
         let s = Store::in_memory().unwrap();

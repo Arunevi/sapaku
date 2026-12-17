@@ -1297,6 +1297,48 @@ impl Node {
         Ok(())
     }
 
+    /// Empties a direct chat on this device (all devices of that person). Nothing is sent.
+    pub fn clear_chat(&self, peer: Uuid) -> Result<usize> {
+        let mut ids = vec![peer];
+        ids.extend(self.siblings_of(peer));
+        lock(&self.inner.store).clear_direct(&ids)
+    }
+
+    /// Forgets a contact on this device: chat, key, nickname. Only for contacts that are
+    /// away (an online one would just come back) and not my own devices.
+    pub fn forget_contact(&self, peer: Uuid) -> Result<usize> {
+        let mut ids = vec![peer];
+        ids.extend(self.siblings_of(peer));
+        for id in &ids {
+            if self.is_own_device(*id) {
+                bail!("ini perangkatmu sendiri; lepas tautan lewat menu Akun");
+            }
+            if lock(&self.inner.peers).get(id).is_some_and(|p| p.online) {
+                bail!("kontak sedang online; kosongkan chat saja, atau hapus setelah dia offline");
+            }
+        }
+        for id in &ids {
+            lock(&self.inner.store).forget_peer(*id)?;
+            lock(&self.inner.peers).remove(id);
+        }
+        Ok(ids.len())
+    }
+
+    /// Forgets every contact that is away right now (except my own devices). Returns how many.
+    pub fn forget_offline_contacts(&self) -> Result<usize> {
+        let away: Vec<Uuid> = lock(&self.inner.peers).iter().filter(|(_, p)| !p.online).map(|(id, _)| *id).collect();
+        let mut n = 0;
+        for id in away {
+            if self.is_own_device(id) {
+                continue;
+            }
+            lock(&self.inner.store).forget_peer(id)?;
+            lock(&self.inner.peers).remove(&id);
+            n += 1;
+        }
+        Ok(n)
+    }
+
     // ---------- accounts: several devices, one person ----------
 
     fn my_account(&self) -> [u8; 32] {

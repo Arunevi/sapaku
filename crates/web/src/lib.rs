@@ -1051,6 +1051,9 @@ async fn handle(h: &WebHost, g: &GuestRec, live: &Live, text: &str) -> Option<se
                 n.delete_message(req.id.context("id")?, req.all.unwrap_or(false)).await?;
                 serde_json::Value::Null
             }
+            "clearChat" => serde_json::to_value(n.clear_chat(req.peer.context("peer")?)?)?,
+            "forgetContact" => serde_json::to_value(n.forget_contact(req.peer.context("peer")?)?)?,
+            "forgetOffline" => serde_json::to_value(n.forget_offline_contacts()?)?,
             "search" => serde_json::to_value(n.search(&req.text.unwrap_or_default())?)?,
             // Backup: `text` = scope ("all", "public", "direct:<id>", "group:<id>"), `all` = readable text.
             "exportChats" => {

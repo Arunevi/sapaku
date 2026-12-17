@@ -242,6 +242,24 @@ async fn delete_message(s: tauri::State<'_, AppState>, id: String, all: bool) ->
     s.node.delete_message(parse_id(&id)?, all).await.map_err(|e| format!("{e:#}"))
 }
 
+/// Empties a direct chat on this device only.
+#[tauri::command]
+fn clear_chat(s: tauri::State<'_, AppState>, peer: String) -> R<usize> {
+    s.node.clear_chat(parse_id(&peer)?).map_err(|e| format!("{e:#}"))
+}
+
+/// Forgets a contact that is away (chat, key, nickname) on this device only.
+#[tauri::command]
+fn forget_contact(s: tauri::State<'_, AppState>, peer: String) -> R<usize> {
+    s.node.forget_contact(parse_id(&peer)?).map_err(|e| format!("{e:#}"))
+}
+
+/// Forgets every contact that is away right now.
+#[tauri::command]
+fn forget_offline_contacts(s: tauri::State<'_, AppState>) -> R<usize> {
+    s.node.forget_offline_contacts().map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn search_messages(s: tauri::State<'_, AppState>, q: String) -> R<Vec<ChatMessage>> {
     s.node.search(&q).map_err(err)
@@ -603,6 +621,9 @@ pub fn run() {
             send_public,
             mark_read,
             delete_message,
+            clear_chat,
+            forget_contact,
+            forget_offline_contacts,
             search_messages,
             get_message,
             list_groups,

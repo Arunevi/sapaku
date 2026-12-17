@@ -494,6 +494,40 @@ function openChat(k) {
     setTimeout(() => { if (S.active) $('#main').hidden = true; }, 390);
   }
 }
+// Local only: nothing is sent to the other person.
+function dropPeers(ids) {
+  for (const i of ids) { S.peers.delete(i); S.msgs.delete(i); }
+  if (S.active && ids.includes(S.active)) closeChat();
+  renderList();
+}
+async function trashChat(k) {
+  const name = peerName(k);
+  try {
+    if (!anyOnline(k) && !isOwn(k) && confirm(`Hapus kontak ${name} beserta chatnya dari perangkat ini? Kalau dia online lagi, dia muncul sebagai kontak baru tanpa riwayat.`)) {
+      const ids = devicesOf(k);
+      await call('forgetContact', { peer: k });
+      dropPeers(ids);
+      toast('Kontak dihapus', 'Hanya di komputer ini', 'info');
+      return;
+    }
+    if (!confirm(`Kosongkan semua pesan dengan ${name}? Dia tidak ikut terhapus dan tidak diberi tahu.`)) return;
+    await call('clearChat', { peer: k });
+    for (const d of devicesOf(k)) S.msgs.delete(d);
+    S.msgs.set(k, []);
+    renderList(); renderTimeline(true);
+    toast('Chat dikosongkan', 'Hanya di komputer ini', 'info');
+  } catch (e) { fail(e); }
+}
+async function forgetOffline() {
+  const away = [...S.peers.values()].filter((p) => !p.online && !isOwn(p.id));
+  if (!away.length) { toast('Tidak ada yang dihapus', 'Semua kontak sedang online.', 'info'); return; }
+  if (!confirm(`Hapus ${away.length} kontak yang sedang offline beserta chatnya? Yang online lagi nanti muncul sebagai kontak baru tanpa riwayat.`)) return;
+  try {
+    const n = await call('forgetOffline');
+    dropPeers(away.map((p) => p.id));
+    toast('Kontak dihapus', `${n} kontak offline dihapus`, 'info');
+  } catch (e) { fail(e); }
+}
 function closeChat() {
   if (!S.active) return;
   sendTyping(false);
@@ -535,7 +569,8 @@ function renderHead() {
   msgEl.placeholder = out ? 'Kamu sudah keluar dari grup ini' : 'Tulis pesan…';
   $('#attachBtn').hidden = k === PUBLIC || isGroup(k);
   const gl = isGroup(k) && groupOf(k)?.left;
-  $('#callBtns').innerHTML = (k === PUBLIC || gl ? '' : isGroup(k) ? calls.buttons('ib', gid(k)) : calls.buttons('ib')) + `<button class="ib" id="exportBtn" aria-label="Ekspor chat ini" title="Ekspor chat ini"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>`;
+  $('#callBtns').innerHTML = (k === PUBLIC || gl ? '' : isGroup(k) ? calls.buttons('ib', gid(k)) : calls.buttons('ib')) + `<button class="ib" id="exportBtn" aria-label="Ekspor chat ini" title="Ekspor chat ini"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>` + (k === PUBLIC || isGroup(k) ? '' : `<button class="ib" id="trashBtn" aria-label="Hapus chat atau kontak" title="Hapus chat atau kontak"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>`);
+  if ($('#trashBtn')) $('#trashBtn').onclick = () => trashChat(k);
   $('#callBtns').querySelectorAll('[data-call]').forEach((b) => { b.onclick = () => (isGroup(k) ? calls.startGroup(gid(k), b.dataset.call === 'video') : calls.start(k, b.dataset.call === 'video')); });
   $('#callBtns').querySelectorAll('[data-join]').forEach((b) => { b.onclick = () => calls.joinOngoing(b.dataset.join); });
   $('#exportBtn').onclick = () => openExportSheet(k);
@@ -926,6 +961,7 @@ function renderMe() {
     <div class="card up d2"><h3>TAMPILAN</h3><div class="seg">${seg('auto', 'Otomatis')}${seg('light', 'Terang')}${seg('dark', 'Gelap')}</div></div>
     <div class="card up d3" id="linkCard"><h3>SATU AKUN</h3><div class="kv">Tautkan perangkat ini dengan perangkat Kamu yang lain supaya chat tersinkron dan orang lain melihat Kamu sebagai satu kontak. Jalan saat semuanya berada di jaringan yang sama.</div><div id="linkBody" class="kv" style="margin-top:10px">…</div></div>
     <div class="card up d3"><h3>CADANGAN CHAT</h3><div class="kv">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke Sapaku ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</div><div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="exportAll">Ekspor semua</button><button class="btn sm" id="importBtn">Impor…</button></div></div>
+    <div class="card up d3"><h3>BERSIHKAN KONTAK</h3><div class="kv">Hapus semua kontak yang sedang offline beserta chatnya, misalnya kontak lama yang ganti nama atau ID. Hanya di komputer ini; tidak ada yang diberi tahu.</div><div style="margin-top:12px"><button class="btn sm danger" id="forgetOff">Hapus yang offline</button></div></div>
     ${standalone() ? '' : `<div class="card up d3"><h3>PASANG DI LAYAR UTAMA</h3><div class="kv">Di Safari, ketuk <b>Bagikan</b> lalu <b>Tambah ke Layar Utama</b>. Sapaku akan terbuka layar penuh seperti aplikasi.</div></div>`}
     <div class="card up d4"><h3>TENTANG</h3><div class="kv">Sapaku Web jalan lewat aplikasi Sapaku di komputer <b>${esc(S.host)}</b>. Kalau komputer itu mati atau Sapaku ditutup, kamu ikut offline.</div><div style="margin-top:12px"><button class="btn sm danger" id="logoutBtn">Keluar dari perangkat ini</button></div></div>`;
   $('#nameF').onsubmit = async (e) => {
@@ -936,6 +972,7 @@ function renderMe() {
   renderLink();
   $('#exportAll').onclick = () => exportChats('all', false);
   $('#importBtn').onclick = importChats;
+  $('#forgetOff').onclick = forgetOffline;
   $('#logoutBtn').onclick = async () => {
     if (!confirm('Keluar dari Sapaku di perangkat ini? Riwayat chat di perangkat ini akan dihapus. Untuk masuk lagi, pindai kode QR di komputer.')) return;
     try { await fetch('/api/logout', { method: 'POST' }); } catch {}

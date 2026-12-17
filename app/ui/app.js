@@ -445,6 +445,10 @@ function toggleChatMenu(key, anchor) {
   items.push(['mute', ICON.mute, pr.mute ? 'Bunyikan lagi' : 'Bisukan chat']);
   items.push(['xport', ICON.down, 'Ekspor chat ini']);
   items.push(['xtxt', ICON.down, 'Simpan sebagai teks (.txt)']);
+  if (key !== PUBLIC && !isGroup(key)) {
+    items.push(['clear', ICON.trash, 'Kosongkan chat ini']);
+    if (!isOwn(key) && !anyOnline(key)) items.push(['forget', ICON.trash, 'Hapus kontak']);
+  }
   const m = document.createElement('div');
   m.id = 'chatMenu';
   m.className = 'menu cmenu';
@@ -462,6 +466,8 @@ function toggleChatMenu(key, anchor) {
     if (it.dataset.a === 'info') return openGroupInfo(gid(key));
     if (it.dataset.a === 'xport') return exportChats(scopeOf(key), false);
     if (it.dataset.a === 'xtxt') return exportChats(scopeOf(key), true);
+    if (it.dataset.a === 'clear') return clearChatUi(key);
+    if (it.dataset.a === 'forget') return forgetContactUi(key);
     if (it.dataset.a === 'star') await savePref(key, { star: !pr.star });
     if (it.dataset.a === 'mute') {
       await savePref(key, { mute: !pr.mute });
@@ -469,6 +475,45 @@ function toggleChatMenu(key, anchor) {
     }
   };
   m.querySelector('button').focus();
+}
+// Local cleanup only: nothing is sent to the other person.
+async function clearChatUi(key) {
+  if (!confirm(`Kosongkan semua pesan dengan ${peerName(key)} dari perangkat ini? Dia tidak ikut terhapus dan tidak diberi tahu.`)) return;
+  try {
+    await invoke('clear_chat', { peer: key });
+    for (const d of devicesOf(key)) S.msgs.delete(d);
+    S.msgs.set(key, []); S.loaded.add(key);
+    renderContacts();
+    if (S.active === key) renderTimeline();
+    toast('Chat dikosongkan', 'Hanya di perangkat ini', 'info');
+  } catch (e) { err(e); }
+}
+function dropContacts(ids) {
+  const gone = new Set(ids);
+  const wasActive = gone.has(S.active);
+  for (const i of gone) { S.peers.delete(i); S.msgs.delete(i); S.loaded.delete(i); S.prefs.delete(i); S.unread.delete(i); }
+  renderContacts();
+  if (wasActive) { if (MOBILE) mHome(); openChat(PUBLIC, !MOBILE); }
+}
+async function forgetContactUi(key) {
+  if (!confirm(`Hapus kontak ${peerName(key)} beserta chatnya dari perangkat ini? Kalau dia online lagi, dia muncul sebagai kontak baru tanpa riwayat.`)) return;
+  try {
+    const ids = devicesOf(key);
+    await invoke('forget_contact', { peer: key });
+    dropContacts(ids);
+    toast('Kontak dihapus', 'Hanya di perangkat ini', 'info');
+  } catch (e) { err(e); }
+}
+async function forgetOfflineUi() {
+  const away = [...S.peers.values()].filter((p) => !p.online && !isOwn(p.id));
+  if (!away.length) { toast('Tidak ada yang dihapus', 'Semua kontak sedang online.', 'info'); return; }
+  if (!confirm(`Hapus ${away.length} kontak yang sedang offline beserta chatnya dari perangkat ini? Yang online lagi nanti muncul sebagai kontak baru tanpa riwayat. Sebaiknya ekspor chat dulu kalau perlu.`)) return;
+  try {
+    const ids = away.map((p) => p.id);
+    const n = await invoke('forget_offline_contacts');
+    dropContacts(ids);
+    toast('Kontak dihapus', `${n} kontak offline dihapus dari perangkat ini`, 'info');
+  } catch (e) { err(e); }
 }
 document.addEventListener('click', (e) => { if (!e.target.closest('#chatMenu')) closeChatMenu(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeChatMenu(); });
@@ -1049,6 +1094,7 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    <div class="box"><div class="meta"><span class="ct">Bersihkan kontak</span><span class="cs">Hapus semua kontak yang sedang offline beserta chatnya, misalnya kontak lama yang ganti nama atau ID. Hanya di perangkat ini; tidak ada yang diberi tahu. Satu kontak bisa dihapus dari menu ⋯ di chatnya.</span></div><button class="pb sec" id="fForget" type="button">Hapus yang offline</button></div>
     ${MOBILE ? `<div class="box"><div class="meta"><span class="ct">Satu akun dengan komputer</span><span class="cs">Pindai QR dari komputer supaya chat HP dan komputer tersinkron.</span></div><button class="pb pri" id="fGoLink" type="button">Tautkan</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
@@ -1075,6 +1121,7 @@ function renderSettings() {
   if ($('#fGoLink')) $('#fGoLink').onclick = () => setView('phone');
   $('#fExport').onclick = () => exportChats('all', false);
   $('#fImport').onclick = importChats;
+  $('#fForget').onclick = forgetOfflineUi;
   $('#fUpd').onclick = () => checkUpdate(true);
   if (S.updNote) $('#updState').textContent = S.updNote;
   $('#fSoundTest').onclick = () => chime(true);
