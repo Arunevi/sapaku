@@ -1222,12 +1222,12 @@ async function renderPhone(poll) {
   const keep = { code: $('#lkIn')?.value || '', host: $('#lkHost')?.value || '' };
   const shown = url.replace(/\?k=.*/, '');
   const guests = st.guests.map((g) => `<div class="pg">${avatar(g.id, g.name, g.connected ? 'online' : g.running ? 'away' : null, true)}<div class="meta"><span class="ct">${esc(g.name)}</span><span class="cs">${g.connected ? 'Sedang membuka Sapaku' : g.running ? 'Halaman ditutup, masih tersambung' : 'Offline'}</span></div>${g.connected ? '' : `<button class="pb sec" data-rj="${g.id}" data-name="${esc(g.name)}">Masuk lagi</button>`}<button class="pb danger" data-rm="${g.id}" data-name="${esc(g.name)}">Putuskan</button></div>`).join('');
-  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Buka Kamera, arahkan ke kode QR, lalu ketuk tautannya (di aplikasi Sapaku Android: Pindai QR di menu ini)', 'Isi nama, lalu Masuk'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
+  const steps = ['HP tersambung ke Wi-Fi yang sama dengan komputer ini', 'Android: Pindai QR di menu Sambungkan HP aplikasi Sapaku. iPhone/lainnya: buka Kamera, arahkan ke kode QR, ketuk tautannya', 'iPhone/lainnya: isi nama, lalu Masuk (Android langsung tertaut)'].map((t, i) => `<div class="ps"><span class="pn">${i + 1}</span>${t}</div>`).join('');
   $('#phoneView').innerHTML = `<div class="phone-wrap">
     <div class="phone-left">
       <div class="eyebrow">SAMBUNGKAN HP</div>
-      <h2 data-drag>Pakai Sapaku di iPhone, tanpa instal</h2>
-      <p class="lead">Arahkan kamera iPhone ke kode QR. Sapaku terbuka di Safari dan langsung bisa chat dan kirim file lewat komputer ini. Di HP lain tanpa aplikasi juga bisa.</p>
+      <h2 data-drag>Sambungkan HP Anda</h2>
+      <p class="lead">Satu kode QR untuk semua HP. <b>Android</b>: buka aplikasi Sapaku, menu Sambungkan HP, lalu Pindai QR. <b>iPhone atau HP tanpa aplikasi</b>: arahkan Kamera ke kode ini, Sapaku terbuka di browser dan chat lewat komputer ini. Dengan sakelar "satu akun" menyala, HP apa pun yang memindai jadi satu akun dengan komputer ini.</p>
       <div class="psteps">${steps}</div>
       <label class="toggle"><input type="checkbox" id="phoneAcct"${acct ? ' checked' : ''}><span class="tg"></span><span><b>Jadikan satu akun dengan komputer ini</b><span class="cs" style="display:block">HP yang memindai QR ikut memakai akun komputer ini: chat tersinkron dan orang lain melihat Anda sebagai satu kontak. Hati-hati: siapa pun yang memindai kode ini bisa membaca semua chat Anda. Kode sekali pakai. Matikan untuk HP tamu yang hanya menumpang chat.</span></span></label>
       <label class="toggle"><input type="checkbox" id="webOn"${st.enabled ? ' checked' : ''}><span class="tg"></span><span><b>Sapaku Web aktif</b><span class="cs" style="display:block">Matikan kalau tidak mau ada HP yang tersambung lewat komputer ini.</span></span></label>
