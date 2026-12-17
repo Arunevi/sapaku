@@ -389,3 +389,19 @@ async fn backup_moves_history_to_a_fresh_install() {
     assert_eq!((p.name.as_str(), p.online, p.fingerprint.is_none()), ("budi", false, true));
     assert_eq!(c.import_backup(&bytes, true).unwrap().new_messages, 0);
 }
+
+#[tokio::test]
+async fn clear_chat_and_forget_online_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, _arx) = node(tmp.path(), "andi").await;
+    let (b, mut brx) = node(tmp.path(), "budi").await;
+    let aid = a.profile().id;
+    let bid = a.connect_addr(SocketAddr::from(([127, 0, 0, 1], b.tcp_port()))).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Peer(p) if p.id == aid && p.online).then_some(())).await;
+    let m = a.send_direct(bid, "halo".into()).await.unwrap();
+    wait_for(&mut brx, |e| matches!(e, Event::Message(x) if x.id == m.id).then_some(())).await;
+    assert!(a.forget_contact(bid).is_err(), "online contacts cannot be forgotten");
+    assert_eq!(a.clear_chat(bid).unwrap(), 1);
+    assert!(a.history(Some(bid), 10).unwrap().is_empty());
+    assert_eq!(b.history(Some(aid), 10).unwrap().len(), 1, "the other side keeps theirs");
+}
