@@ -1049,6 +1049,7 @@ function renderSettings() {
     <div class="box"><div class="meta"><span class="ct">Alamat IP ${MOBILE ? 'HP' : 'komputer'} ini</span><span class="mono selectable" id="myIps">…</span><span class="cs">Bagikan alamat ini jika orang lain tidak bisa menemukan Anda otomatis.</span></div></div>
     <div class="box">${ICON.lock}<div class="meta"><span class="ct">Sidik jari kunci Anda</span><span class="mono selectable">${esc(me.fingerprint)}</span></div><span class="cs">Port ${me.tcpPort}</span></div>
     <div class="box"><div class="meta"><span class="ct">Bunyi pesan masuk</span><span class="cs">Bunyi singkat khas ${APP_NAME} saat pesan baru masuk. Chat yang dibisukan tetap diam.</span></div><button class="pb sec" id="fSoundTest" type="button">Coba</button><label class="swl" title="Bunyi pesan"><input type="checkbox" id="fSound" aria-label="Bunyi pesan masuk"${S.sound ? ' checked' : ''}><span class="tg"></span></label></div>
+    ${MOBILE ? `<div class="box"><div class="meta"><span class="ct">Satu akun dengan komputer</span><span class="cs">Pindai QR dari komputer supaya chat HP dan komputer tersinkron.</span></div><button class="pb pri" id="fGoLink" type="button">Tautkan</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">Cadangan chat</span><span class="cs">Simpan riwayat chat ke satu file .sapaku, atau gabungkan file itu ke perangkat ini. Pesan yang sudah ada tidak ditimpa. File dan foto tidak ikut.</span></div><button class="pb sec" id="fExport" type="button">Ekspor semua</button><button class="pb sec" id="fImport" type="button">Impor…</button></div>
     ${ANDROID ? `<div class="box"><div class="meta"><span class="ct">Latar belakang</span><span class="cs" id="bgState">…</span></div><button class="pb sec" id="fBg" type="button">Ubah</button></div>` : ''}
     <div class="box"><div class="meta"><span class="ct">${APP_NAME} <span id="appVer"></span></span><span class="cs" id="updState">${MOBILE ? 'Versi baru dari sapaku.temuhati.site, dipasang lewat APK' : 'Update otomatis dari sapaku.temuhati.site'}</span></div><button class="pb sec" id="fUpd">Periksa update</button></div>
@@ -1071,6 +1072,7 @@ function renderSettings() {
     const b = $('#fIpBtn'); b.disabled = true;
     try { const id = await invoke('connect_ip', { addr: $('#fIp').value }); await refreshPeers(); toast('Terhubung', peerName(id)); openChat(id); } catch (e) { err(e); } finally { b.disabled = false; }
   };
+  if ($('#fGoLink')) $('#fGoLink').onclick = () => setView('phone');
   $('#fExport').onclick = () => exportChats('all', false);
   $('#fImport').onclick = importChats;
   $('#fUpd').onclick = () => checkUpdate(true);
